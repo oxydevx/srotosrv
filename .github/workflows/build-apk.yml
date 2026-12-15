@@ -76,6 +76,13 @@ jobs:
             done
           fi
 
+      - name: Create dummy signing keystore (if missing)
+        run: |
+          mkdir -p TMessagesProj/config
+          if [ ! -f TMessagesProj/config/release.keystore ]; then
+            keytool -genkeypair -v               -storetype PKCS12               -keystore TMessagesProj/config/release.keystore               -alias androidkey               -keyalg RSA -keysize 2048 -validity 10000               -storepass android -keypass android               -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Build debug APK
         run: |
           chmod +x ./gradlew || true
