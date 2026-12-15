@@ -1,0 +1,119 @@
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/utils/proxy/ProxySettings.java b/TMessagesProj/src/main/java/org/telegram/utils/proxy/ProxySettings.java
+--- a/TMessagesProj/src/main/java/org/telegram/utils/proxy/ProxySettings.java	2026-12-15 18:18:23.166859391 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/utils/proxy/ProxySettings.java	2026-12-15 18:18:23.170859384 +0000
+@@ -27,7 +27,13 @@
+     public enum Type {
+         SOCKS5,
+         MTPROTO,
+-        WEB
++        WEB,
++        /**
++         * SRoto MTProto tunnel: outer transport is SRoto (TLS camouflage + X25519/Ed25519
++         * handshake + ChaCha20-Poly1305). The inner payload is raw Telegram MTProto TCP.
++         * {@code secret} carries the pinned SRoto server Ed25519 public key (hex, 64 chars).
++         */
++        SROTO
+     }
+ 
+     private final @NonNull Type type;
+@@ -51,6 +57,12 @@
+             port = builder.port;
+             user = "";
+             password = "";
++        } else if (type == Type.SROTO) {
++            // SRoto tunnel: host+port point to sroto-mtproto-server, secret = pinned ed25519 pubkey (hex)
++            secret = builder.secret;
++            port = builder.port;
++            user = "";
++            password = "";
+         } else if (type == Type.SOCKS5) {
+             secret = "";
+             port = builder.port;
+@@ -94,9 +106,25 @@
+         if (TextUtils.isEmpty(address)) {
+             return false;
+         }
+-        return type == Type.WEB
+-                ? isValidWebAddress(address) && isValidWebProxySecret(secret)
+-                : port > 0;
++        if (type == Type.WEB) {
++            return isValidWebAddress(address) && isValidWebProxySecret(secret);
++        }
++        if (type == Type.SROTO) {
++            return port > 0 && isValidSrotoPublicKey(secret);
++        }
++        return port > 0;
++    }
++
++    public static boolean isValidSrotoPublicKey(String hex) {
++        if (hex == null) return false;
++        final String h = hex.trim();
++        if (h.length() != 64) return false;
++        for (int i = 0; i < h.length(); i++) {
++            char c = h.charAt(i);
++            boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
++            if (!ok) return false;
++        }
++        return true;
+     }
+ 
+     public String getLink() {
+@@ -108,6 +136,9 @@
+             case WEB:
+                 url = new StringBuilder("https://t.me/webproxy?");
+                 break;
++            case SROTO:
++                url = new StringBuilder("https://t.me/sroto?");
++                break;
+             case SOCKS5:
+             default:
+                 url = new StringBuilder("https://t.me/socks?");
+@@ -206,6 +237,12 @@
+                 editor.remove("proxy_pass");
+                 editor.remove("proxy_user");
+                 break;
++            case SROTO:
++                editor.putString("proxy_secret", secret);
++                editor.putInt("proxy_port", port);
++                editor.remove("proxy_pass");
++                editor.remove("proxy_user");
++                break;
+             case WEB:
+                 editor.putString("proxy_secret", secret);
+                 editor.remove("proxy_port");
+@@ -250,6 +287,8 @@
+                     type = Type.MTPROTO;
+                 } else if (path.startsWith("/webproxy")) {
+                     type = Type.WEB;
++                } else if (path.startsWith("/sroto")) {
++                    type = Type.SROTO;
+                 } else {
+                     return null;
+                 }
+@@ -262,6 +301,8 @@
+                     type = Type.MTPROTO;
+                 } else if (url.startsWith("tg://webproxy") || url.startsWith("tg:webproxy")) {
+                     type = Type.WEB;
++                } else if (url.startsWith("tg://sroto") || url.startsWith("tg:sroto")) {
++                    type = Type.SROTO;
+                 } else {
+                     return null;
+                 }
+@@ -523,6 +564,8 @@
+                 return 1;
+             case WEB:
+                 return 2;
++            case SROTO:
++                return 3;
+         }
+         return 0;
+     }
+@@ -535,6 +578,8 @@
+                 return Type.MTPROTO;
+             case 2:
+                 return Type.WEB;
++            case 3:
++                return Type.SROTO;
+         }
+         return Type.SOCKS5;
+     }

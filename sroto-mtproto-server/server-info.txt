@@ -1,0 +1,18 @@
+SRoto MTProto gateway (server)
+==============================
+Public IP:   48.102.204.248
+Port:        7443
+Bind:        0.0.0.0:7443
+
+Identity (pinned by client):
+  ed25519 pub:  da57ab66bdcb809c9522466a07d2212a6fa17e6b6e49623f58844fab536d72f5
+  fingerprint:  6d7820ed8b49aa3a034a2c2ba0214018
+  key file:     sroto-mtproto-server/server.key  (KEEP SECRET)
+
+Run:
+  ./build/sroto-mtproto-server --listen 0.0.0.0:7443 --key /path/to/server.key --allow-any-port
+
+Client (SRoto tunnel) settings:
+  server host: 48.102.204.248
+  server port: 7443
+  pinned ed25519 pubkey (hex): da57ab66bdcb809c9522466a07d2212a6fa17e6b6e49623f58844fab536d72f5
