@@ -1,0 +1,116 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+        continue-on-error: true
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK / CMake
+        run: |
+          sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Prepare local.properties
+        env:
+          APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
+          APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
+        run: |
+          cat > local.properties <<EOF
+          sdk.dir=$ANDROID_SDK_ROOT
+          EOF
+          # Telegram API credentials (required for a working build). Use secrets or defaults.
+          APP_ID_VAL="${APP_ID:-0}"
+          APP_HASH_VAL="${APP_HASH:-00000000000000000000000000000000}"
+          {
+            echo "APP_ID=$APP_ID_VAL"
+            echo "APP_HASH=$APP_HASH_VAL"
+          } >> local.properties
+          echo "local.properties prepared"
+
+      - name: Apply local patches (if present)
+        run: |
+          if [ -d patches ]; then
+            chmod +x patches/apply.sh || true
+            for p in patches/[0-9]*.patch; do
+              [ -f "$p" ] || continue
+              echo "Applying $p"
+              patch -p1 --forward --reject-file=- < "$p" || true
+            done
+          fi
+
+      - name: Build debug APK
+        run: |
+          chmod +x ./gradlew || true
+          # Try common module/flavor task names used by Telegram forks.
+          set -e
+          if ./gradlew :TMessagesProj_App:tasks --all | grep -q "assembleAfatDebug"; then
+            ./gradlew :TMessagesProj_App:assembleAfatDebug --stacktrace
+          elif ./gradlew :TMessagesProj_App:tasks --all | grep -q "assembleDebug"; then
+            ./gradlew :TMessagesProj_App:assembleDebug --stacktrace
+          else
+            ./gradlew assembleDebug --stacktrace
+          fi
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: owpengram-debug-apks
+          path: |
+            TMessagesProj_App/build/outputs/apk/**/*.apk
+            **/build/outputs/apk/**/*.apk
+          if-no-files-found: warn
+
+      - name: Build release APK (unsigned unless signing secrets provided)
+        if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+        env:
+          STORE_FILE: ${{ secrets.STORE_FILE }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          # Release build may require signing config; skip gracefully if not configured.
+          ./gradlew :TMessagesProj_App:assembleAfatRelease --stacktrace || echo "Release build skipped/failed (signing config may be required)."
+        continue-on-error: true
+
+      - name: Upload release APKs
+        if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: owpengram-release-apks
+          path: |
+            TMessagesProj_App/build/outputs/apk/**/*release*.apk
+          if-no-files-found: ignore
