@@ -160,3 +160,14 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SrotoLocalProxy.j
 +        }
 +    }
 +}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
+--- a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java	2026-12-16 12:41:12.707400287 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java	2026-12-16 12:41:12.703400292 +0000
+@@ -48,6 +48,7 @@
+ import org.telegram.messenger.Utilities;
+ import org.telegram.utils.proxy.WebProxyConnectionTester;
+ import org.telegram.utils.proxy.WebProxyTransport;
++import org.telegram.messenger.SrotoLocalProxy;
+ import org.telegram.utils.proxy.ProxySettings;
+ import org.telegram.ui.Components.VideoPlayer;
+ import org.telegram.ui.LoginActivity;
