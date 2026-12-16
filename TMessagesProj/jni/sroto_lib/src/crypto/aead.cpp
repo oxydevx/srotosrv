@@ -9,13 +9,12 @@ namespace srts::crypto {
 namespace {
 
 using CtxPtr = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
-using CipherPtr = std::unique_ptr<EVP_CIPHER, decltype(&EVP_CIPHER_free)>;
 
-const char* cipher_name() noexcept {
+[[nodiscard]] const EVP_CIPHER* cipher() noexcept {
 #ifdef SRTS_GCM
-    return "AES-256-GCM";
+    return EVP_aes_256_gcm();
 #else
-    return "CHACHA20-POLY1305";
+    return EVP_chacha20_poly1305();
 #endif
 }
 
@@ -37,41 +36,40 @@ Result<std::size_t, AeadError> Aead::encrypt(
         return AeadError::BadParam;
     }
 
-    CipherPtr cipher(EVP_CIPHER_fetch(nullptr, cipher_name(), nullptr), EVP_CIPHER_free);
-    if (!cipher) {
-        return AeadError::Internal;
-    }
+    const EVP_CIPHER* c = cipher();
+    if (!c) return AeadError::Internal;
     CtxPtr ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-    if (!ctx) {
-        return AeadError::Internal;
-    }
+    if (!ctx) return AeadError::Internal;
 
-    if (EVP_EncryptInit_ex2(ctx.get(), cipher.get(),
-                            ubyte(key.data()), ubyte(n.b.data()), nullptr) != 1) {
+    if (EVP_EncryptInit_ex(ctx.get(), c, nullptr,
+                           reinterpret_cast<const unsigned char*>(key.data()),
+                           reinterpret_cast<const unsigned char*>(n.b.data())) != 1) {
         return AeadError::Internal;
     }
 
     int olen = 0;
     if (aad.size() > 0 &&
-        EVP_EncryptUpdate(ctx.get(), nullptr, &olen, ubyte(aad.data()),
+        EVP_EncryptUpdate(ctx.get(), nullptr, &olen,
+                          reinterpret_cast<const unsigned char*>(aad.data()),
                           static_cast<int>(aad.size())) != 1) {
         return AeadError::Internal;
     }
 
-    if (EVP_EncryptUpdate(ctx.get(), ubyte(out.data()), &olen, ubyte(plaintext.data()),
+    if (EVP_EncryptUpdate(ctx.get(), reinterpret_cast<unsigned char*>(out.data()), &olen,
+                          reinterpret_cast<const unsigned char*>(plaintext.data()),
                           static_cast<int>(plaintext.size())) != 1) {
         return AeadError::Internal;
     }
     const std::size_t ct_len = static_cast<std::size_t>(olen);
 
     int final_len = 0;
-    if (EVP_EncryptFinal_ex(ctx.get(), ubyte(out.data() + ct_len), &final_len) != 1) {
+    if (EVP_EncryptFinal_ex(ctx.get(), reinterpret_cast<unsigned char*>(out.data() + ct_len), &final_len) != 1) {
         return AeadError::Internal;
     }
 
     if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_GET_TAG,
                             static_cast<int>(tag_len),
-                            out.data() + ct_len) != 1) {
+                            reinterpret_cast<unsigned char*>(out.data() + ct_len)) != 1) {
         return AeadError::Internal;
     }
 
@@ -93,42 +91,41 @@ Result<std::size_t, AeadError> Aead::decrypt(
         return AeadError::BadParam;
     }
 
-    CipherPtr cipher(EVP_CIPHER_fetch(nullptr, cipher_name(), nullptr), EVP_CIPHER_free);
-    if (!cipher) {
-        return AeadError::Internal;
-    }
+    const EVP_CIPHER* c = cipher();
+    if (!c) return AeadError::Internal;
     CtxPtr ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-    if (!ctx) {
-        return AeadError::Internal;
-    }
+    if (!ctx) return AeadError::Internal;
 
-    if (EVP_DecryptInit_ex2(ctx.get(), cipher.get(),
-                            ubyte(key.data()), ubyte(n.b.data()), nullptr) != 1) {
+    if (EVP_DecryptInit_ex(ctx.get(), c, nullptr,
+                           reinterpret_cast<const unsigned char*>(key.data()),
+                           reinterpret_cast<const unsigned char*>(n.b.data())) != 1) {
         return AeadError::Internal;
     }
 
     if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_SET_TAG,
                             static_cast<int>(tag_len),
-                            const_cast<Byte*>(in.data() + ct_len)) != 1) {
+                            const_cast<unsigned char*>(reinterpret_cast<const unsigned char*>(in.data() + ct_len))) != 1) {
         return AeadError::Internal;
     }
 
     int olen = 0;
     if (aad.size() > 0 &&
-        EVP_DecryptUpdate(ctx.get(), nullptr, &olen, ubyte(aad.data()),
+        EVP_DecryptUpdate(ctx.get(), nullptr, &olen,
+                          reinterpret_cast<const unsigned char*>(aad.data()),
                           static_cast<int>(aad.size())) != 1) {
         return AeadError::Internal;
     }
 
     if (ct_len > 0 &&
-        EVP_DecryptUpdate(ctx.get(), ubyte(out.data()), &olen, ubyte(in.data()),
+        EVP_DecryptUpdate(ctx.get(), reinterpret_cast<unsigned char*>(out.data()), &olen,
+                          reinterpret_cast<const unsigned char*>(in.data()),
                           static_cast<int>(ct_len)) != 1) {
         return AeadError::Internal;
     }
     const std::size_t pt_len = static_cast<std::size_t>(olen);
 
     int final_len = 0;
-    const int rv = EVP_DecryptFinal_ex(ctx.get(), ubyte(out.data() + pt_len), &final_len);
+    const int rv = EVP_DecryptFinal_ex(ctx.get(), reinterpret_cast<unsigned char*>(out.data() + pt_len), &final_len);
     if (rv != 1) {
         return AeadError::TagMismatch;
     }

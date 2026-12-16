@@ -40,7 +40,17 @@ SSL_CTX* new_base(int is_server) noexcept {
 
 // Генерация в памяти self-signed сертификата (P-256 + X509v3).
 bool make_certificate(EVP_PKEY** out_pkey, X509** out_cert) noexcept {
-    EVP_PKEY* pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
+    EVP_PKEY* pkey = nullptr;
+#if defined(OPENSSL_IS_BORINGSSL) || OPENSSL_VERSION_NUMBER < 0x30000000L
+    EVP_PKEY_CTX* kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr);
+    if (!kctx) return false;
+    if (EVP_PKEY_keygen_init(kctx) <= 0) { EVP_PKEY_CTX_free(kctx); return false; }
+    if (EVP_PKEY_CTX_set_ec_paramgen_curve_nid(kctx, NID_X9_62_prime256v1) <= 0) { EVP_PKEY_CTX_free(kctx); return false; }
+    if (EVP_PKEY_keygen(kctx, &pkey) <= 0) { EVP_PKEY_CTX_free(kctx); return false; }
+    EVP_PKEY_CTX_free(kctx);
+#else
+    pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1");
+#endif
     if (!pkey) return false;
 
     X509* x = X509_new();
