@@ -998,15 +998,28 @@ public class ConnectionsManager extends BaseController {
 
             if (settings.getType() == ProxySettings.Type.WEB) {
                 int localPort = WebProxyTransport.start(address, secret);
+                SrotoLocalProxy.stop();
                 address = "127.0.0.1";
                 port = localPort != 0 ? localPort : 9;
                 username = "";
                 password = "";
+            } else if (settings.getType() == ProxySettings.Type.SROTO) {
+                WebProxyTransport.stop();
+                // SRoto server gateway: run local SOCKS5 bridge that tunnels via SRoto
+                SrotoLocalProxy.start(address, port, secret);
+                int localPort = SrotoLocalProxy.getLocalPort();
+                address = "127.0.0.1";
+                port = localPort != 0 ? localPort : 9;
+                username = "";
+                password = "";
+                secret = "";
             } else {
                 WebProxyTransport.stop();
+                SrotoLocalProxy.stop();
             }
         } else {
             WebProxyTransport.stop();
+            SrotoLocalProxy.stop();
         }
 
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
