@@ -28,6 +28,7 @@ add_executable(sroto-mtproto-server
     src/mtproto/transport.cpp
     src/mtproto/handshake.cpp
     src/mtproto/rpc.cpp
+    src/mtproto/crypto.cpp
 )
 
 target_include_directories(sroto-mtproto-server PRIVATE

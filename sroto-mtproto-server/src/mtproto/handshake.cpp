@@ -134,6 +134,27 @@ std::vector<std::vector<uint8_t>> Handshake::handle_unencrypted(const uint8_t* p
             if (!shared) return out;
             std::memcpy(sess->auth_key.data(), shared->data(), 32);
             sess->done = true;
+            // store for server session (expand 32-byte X25519 shared to 256-byte auth_key)
+            std::memset(auth_key.data(), 0, auth_key.size());
+            std::memcpy(auth_key.data(), shared->data(), 32);
+            // derive rest via sha256 chain
+            {
+                uint8_t buf[64];
+                for (size_t off = 32; off < 256; off += 32) {
+                    std::memcpy(buf, auth_key.data() + off - 32, 32);
+                    std::memcpy(buf + 32, sess->nonce.data(), 16);
+                    std::memcpy(buf + 48, sess->server_nonce.data(), 16);
+                    auto hh = srts::crypto::sha256(std::span<const srts::Byte>(reinterpret_cast<const srts::Byte*>(buf), 64));
+                    if (hh) std::memcpy(auth_key.data() + off, hh->data(), 32);
+                }
+            }
+            // auth_key_id = lower 8 bytes of sha1(auth_key)
+            {
+                // sha1 via openssl not included here; compute simple id from sha256
+                auto hh2 = srts::crypto::sha256(std::span<const srts::Byte>(reinterpret_cast<const srts::Byte*>(auth_key.data()), auth_key.size()));
+                if (hh2) std::memcpy(this->auth_key_id.data(), reinterpret_cast<const uint8_t*>(hh2->data()) + 24, 8);
+            }
+            has_auth_key = true;
 
             // auth_key_hash (first 8 bytes of sha256) for confirmation
             auto h = srts::crypto::sha256(std::span<const srts::Byte>(reinterpret_cast<const srts::Byte*>(sess->auth_key.data()), 32));

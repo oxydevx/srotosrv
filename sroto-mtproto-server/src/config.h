@@ -16,6 +16,8 @@ struct ServerConfig {
     std::string backend_host;
     uint16_t    backend_port = 0;
     bool        fixed_backend = false;
+    // Standalone MTProto API server mode (no relay to Telegram DC/backend).
+    bool        api_mode = false;
     // Optional allowlist of target ports (Telegram uses 443/80/5222 etc). Empty = allow all.
     // For safety we default to common Telegram ports.
     bool        allow_any_port = false;

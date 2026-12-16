@@ -34,6 +34,9 @@ struct Handshake {
     srts::session::ServerKeypair identity;
     std::mt19937_64 rng{std::random_device{}()};
     std::optional<HandshakeSession> sess;
+    std::array<uint8_t,256> auth_key{};
+    std::array<uint8_t,8> auth_key_id{};
+    bool has_auth_key = false;
 
     explicit Handshake(srts::session::ServerKeypair id) : identity(std::move(id)) {}
     uint64_t rand64() { return rng(); }

@@ -1,4 +1,8 @@
 #include "config.h"
+#include "mtproto/handshake.h"
+#include "mtproto/transport.h"
+#include "mtproto/rpc.h"
+#include "mtproto/crypto.h"
 
 #include "srts/app/server.h"
 #include "srts/crypto/random.h"
@@ -389,6 +393,71 @@ void proxy_session(srts::session::Channel& chan,
     }
 }
 
+
+static void send_app_bytes(srts::session::Channel& chan, srts::net::Connection& conn, const std::vector<uint8_t>& data) {
+    size_t off = 0;
+    while (off < data.size()) {
+        const size_t chunk = std::min<size_t>(data.size() - off, srts::session::Channel::max_plaintext_size);
+        size_t ridx = 0;
+        if (auto r = srts::crypto::random_array<8>()) ridx = static_cast<size_t>(static_cast<unsigned char>((*r)[0])) & 3u;
+        auto sr = chan.send_application(srts::Bytes(reinterpret_cast<const srts::Byte*>(data.data()+off), chunk), ridx);
+        if (!sr) return;
+        for (size_t i = 0; i < sr->count; ++i) {
+            if (!conn.write_cell(srts::Bytes(sr->cells[i].bytes.data(), sr->cells[i].size))) return;
+        }
+        off += chunk;
+    }
+}
+
+static void serve_api(srts::session::Channel& chan, srts::net::Connection& conn, const srts::session::ServerKeypair& identity) {
+    smt::mtproto::Handshake hs(identity);
+    smt::mtproto::Transport transport;
+    smt::mtproto::RpcDispatcher rpc;
+    smt::mtproto::SessionState ss;
+    ss.server_salt = 0x123456789abcdef0ULL;
+    (void)rpc; (void)ss;
+
+    std::array<srts::Byte, 4096> cellbuf{};
+    std::array<srts::Byte, srts::session::Channel::recv_buffer_size> plainbuf{};
+    bool got_connect = false;
+
+    for (;;) {
+        auto rc = conn.read_cell(srts::MutableBytes(cellbuf.data(), cellbuf.size()));
+        if (!rc) { std::fprintf(stderr, "[api] connection closed\n"); return; }
+        auto rr = chan.recv_cell(srts::Bytes(cellbuf.data(), *rc), srts::MutableBytes(plainbuf.data(), plainbuf.size()));
+        if (!rr) { std::fprintf(stderr, "[api] decrypt error\n"); return; }
+        if (rr->type == srts::session::RecvType::Close) return;
+        if (rr->type != srts::session::RecvType::Application) continue;
+
+        const uint8_t* data = reinterpret_cast<const uint8_t*>(plainbuf.data());
+        size_t len = rr->len;
+        if (len == 0) continue;
+
+        if (!got_connect && len >= 2 && data[0] == 0x01 && data[1] == 0x01) {
+            got_connect = true;
+            std::vector<uint8_t> status = {0x01, 0x00};
+            send_app_bytes(chan, conn, status);
+            std::fprintf(stderr, "[api] SMT1 CONNECT accepted (api mode)\n");
+            continue;
+        }
+        got_connect = true;
+
+        transport.feed(data, len, [&](const uint8_t* payload, size_t plen) {
+            if (plen >= 20) {
+                uint64_t auth_key_id = 0; std::memcpy(&auth_key_id, payload, 8);
+                if (auth_key_id == 0) {
+                    auto replies = hs.handle_unencrypted(payload, plen);
+                    for (auto &r : replies) {
+                        auto enc = transport.encode(r.data(), r.size());
+                        send_app_bytes(chan, conn, enc);
+                    }
+                    return;
+                }
+                std::fprintf(stderr, "[api] encrypted msg len=%zu (encrypted RPC dispatch TODO - needs session auth_key storage)\n", plen);
+            }
+        });
+    }
+}
 void session_thread(int client_fd,
                     srts::tls::TlsContext& ctx,
                     const srts::session::ServerKeypair& identity,
@@ -464,6 +533,12 @@ void session_thread(int client_fd,
 
     std::fprintf(stderr, "[smt] SRoto session established (id=%016llx)\n",
                  static_cast<unsigned long long>(hs.session_id));
+
+    if (cfg.api_mode) {
+        std::fprintf(stderr, "[smt] session in API mode\n");
+        serve_api(chan, conn, identity);
+        return;
+    }
 
     // --- Read CONNECT frame ---
     std::array<Byte, srts::session::Channel::recv_buffer_size> pbuf{};
@@ -626,6 +701,7 @@ static void usage(const char* argv0) {
         "Usage: %s [options]\n"
         "  --listen HOST:PORT    (default 0.0.0.0:7443)\n"
         "  --key PATH            identity key file (default server.key)\n"
+        "  --api                 standalone MTProto API server mode (no relay to Telegram)\n"
         "  --backend HOST:PORT   fixed backend MTProto server (e.g. local gramsrv). When set, client target is ignored.\n"
         "  --allow-any-port      allow proxy to any port (default: Telegram ports only; ignored with --backend)\n"
         "  --max-sessions N      (default 128)\n"
@@ -648,6 +724,7 @@ int main(int argc, char** argv) {
             cfg.backend_port = static_cast<uint16_t>(std::stoi(v.substr(pos + 1)));
             cfg.fixed_backend = !cfg.backend_host.empty() && cfg.backend_port != 0;
         }
+        else if (a == "--api") { cfg.api_mode = true; }
         else if (a == "--listen" && i + 1 < argc) {
             std::string v = argv[++i];
             auto pos = v.rfind(':');
