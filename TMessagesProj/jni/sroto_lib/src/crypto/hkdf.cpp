@@ -18,7 +18,7 @@ namespace srts::crypto {
 Result<void, CryptoError> hkdf_extract(Bytes ikm, Bytes salt, MutableBytes prk_out) noexcept {
     if (prk_out.size() != 32) return CryptoError::InvalidKey;
     size_t out_len = 0;
-    if (!HKDF_extract(prk_out.data(), &out_len, EVP_sha256(),
+    if (!HKDF_extract(reinterpret_cast<uint8_t*>(prk_out.data()), &out_len, EVP_sha256(),
                       reinterpret_cast<const uint8_t*>(ikm.data()), ikm.size(),
                       reinterpret_cast<const uint8_t*>(salt.data()), salt.size())) {
         return CryptoError::Internal;

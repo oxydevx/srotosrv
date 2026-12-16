@@ -13,7 +13,16 @@ using EvpCtxPtr = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
 } // namespace
 
 Result<X25519Keypair, CryptoError> x25519_generate() noexcept {
+#if defined(OPENSSL_IS_BORINGSSL) || OPENSSL_VERSION_NUMBER < 0x30000000L
+    EvpCtxPtr ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_X25519, nullptr), EVP_PKEY_CTX_free);
+    if (!ctx) return CryptoError::DeriveFailure;
+    if (EVP_PKEY_keygen_init(ctx.get()) != 1) return CryptoError::DeriveFailure;
+    EVP_PKEY* raw = nullptr;
+    if (EVP_PKEY_keygen(ctx.get(), &raw) != 1) return CryptoError::DeriveFailure;
+    EvpKeyPtr key(raw, EVP_PKEY_free);
+#else
     EvpKeyPtr key(EVP_PKEY_Q_keygen(nullptr, nullptr, "X25519"), EVP_PKEY_free);
+#endif
     if (!key) {
         return CryptoError::DeriveFailure;
     }
