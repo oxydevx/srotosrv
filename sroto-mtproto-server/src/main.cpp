@@ -485,23 +485,32 @@ void session_thread(int client_fd,
         send_srto_status(chan, conn, SMT_ERR);
         return;
     }
-    if (!port_allowed(creq.port, cfg)) {
-        std::fprintf(stderr, "[smt] port not allowed: %u\n", static_cast<unsigned>(creq.port));
-        send_srto_status(chan, conn, SMT_ERR);
-        return;
+    std::string target_host = creq.host;
+    uint16_t target_port = creq.port;
+    if (cfg.fixed_backend) {
+        target_host = cfg.backend_host;
+        target_port = cfg.backend_port;
+        std::fprintf(stderr, "[smt] CONNECT target from client ignored, using fixed backend %s:%u\n",
+                     target_host.c_str(), static_cast<unsigned>(target_port));
+    } else {
+        if (!port_allowed(target_port, cfg)) {
+            std::fprintf(stderr, "[smt] port not allowed: %u\n", static_cast<unsigned>(target_port));
+            send_srto_status(chan, conn, SMT_ERR);
+            return;
+        }
     }
 
-    std::fprintf(stderr, "[smt] CONNECT -> %s:%u\n", creq.host.c_str(), static_cast<unsigned>(creq.port));
+    std::fprintf(stderr, "[smt] CONNECT -> %s:%u\n", target_host.c_str(), static_cast<unsigned>(target_port));
 
-    int upstream = connect_upstream(creq.host, creq.port, cfg.upstream_timeout_secs);
+    int upstream = connect_upstream(target_host, target_port, cfg.upstream_timeout_secs);
     if (upstream < 0) {
-        std::fprintf(stderr, "[smt] upstream connect failed to %s:%u\n", creq.host.c_str(), static_cast<unsigned>(creq.port));
+        std::fprintf(stderr, "[smt] upstream connect failed to %s:%u\n", target_host.c_str(), static_cast<unsigned>(target_port));
         send_srto_status(chan, conn, SMT_ERR);
         return;
     }
 
     send_srto_status(chan, conn, SMT_OK);
-    std::fprintf(stderr, "[smt] tunnel established to %s:%u\n", creq.host.c_str(), static_cast<unsigned>(creq.port));
+    std::fprintf(stderr, "[smt] session established to %s:%u\n", target_host.c_str(), static_cast<unsigned>(target_port));
 
     proxy_session(chan, conn, upstream, cfg);
 
@@ -564,7 +573,7 @@ int run_server(const ServerConfig& cfg) noexcept {
         return 1;
     }
 
-    std::fprintf(stderr, "[smt] listening on %s:%u (MTProto-over-SRoto)\n",
+    std::fprintf(stderr, "[smt] SRoto MTProto server listening on %s:%u\n",
                  cfg.bind_host.c_str(), static_cast<unsigned>(cfg.bind_port));
 
     while (!g_stop.load(std::memory_order_relaxed)) {
@@ -615,10 +624,11 @@ int run_server(const ServerConfig& cfg) noexcept {
 static void usage(const char* argv0) {
     std::fprintf(stderr,
         "Usage: %s [options]\n"
-        "  --listen HOST:PORT   (default 0.0.0.0:7443)\n"
-        "  --key PATH           identity key file (default server.key)\n"
-        "  --allow-any-port     allow proxy to any port (default: Telegram ports only)\n"
-        "  --max-sessions N     (default 128)\n"
+        "  --listen HOST:PORT    (default 0.0.0.0:7443)\n"
+        "  --key PATH            identity key file (default server.key)\n"
+        "  --backend HOST:PORT   fixed backend MTProto server (e.g. local gramsrv). When set, client target is ignored.\n"
+        "  --allow-any-port      allow proxy to any port (default: Telegram ports only; ignored with --backend)\n"
+        "  --max-sessions N      (default 128)\n"
         "  --help\n", argv0);
 }
 
@@ -630,6 +640,14 @@ int main(int argc, char** argv) {
         else if (a == "--allow-any-port") { cfg.allow_any_port = true; }
         else if (a == "--key" && i + 1 < argc) { cfg.key_path = argv[++i]; }
         else if (a == "--max-sessions" && i + 1 < argc) { cfg.max_sessions = std::atoi(argv[++i]); }
+        else if (a == "--backend" && i + 1 < argc) {
+            std::string v = argv[++i];
+            auto pos = v.rfind(':');
+            if (pos == std::string::npos) { std::fprintf(stderr, "bad --backend\n"); return 2; }
+            cfg.backend_host = v.substr(0, pos);
+            cfg.backend_port = static_cast<uint16_t>(std::stoi(v.substr(pos + 1)));
+            cfg.fixed_backend = !cfg.backend_host.empty() && cfg.backend_port != 0;
+        }
         else if (a == "--listen" && i + 1 < argc) {
             std::string v = argv[++i];
             auto pos = v.rfind(':');

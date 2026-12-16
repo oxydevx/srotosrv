@@ -1,6 +1,6 @@
 # sroto-mtproto-server
 
-C++ gateway that exposes **Telegram MTProto transport over the SRoto protocol**.
+C++ **SRoto MTProto server** (front) that exposes MTProto transport over the SRoto protocol.
 
 Instead of the usual MTProto transport obfuscation, the client establishes a
 SRoto session (TLS camouflage + X25519/Ed25519 handshake + ChaCha20-Poly1305
@@ -11,6 +11,10 @@ raw MTProto TCP bytes in both directions.
 This gives MTProto traffic an outer SRoto transport layer (E2E-encrypted
 session, traffic padding/cover, ratcheting) while keeping the inner Telegram
 MTProto protocol intact.
+
+Modes:
+- **Relay/gateway mode (default):** client specifies target DC in SMT1 CONNECT, server relays to Telegram DCs.
+- **Fixed-backend server mode (`--backend HOST:PORT`):** server routes all sessions to a fixed MTProto backend (for example a local gramsrv/MTProto server). This makes it behave as an SRoto front server.
 
 ## Protocol (SMT1)
 
@@ -56,10 +60,11 @@ cmake --build build -j
 
 Options:
 
-- `--listen HOST:PORT`  listen address (default `0.0.0.0:7443`)
-- `--key PATH`          identity key file (32-byte ed25519 seed + 32-byte x25519 private key). Generated on first run.
-- `--allow-any-port`    allow forwarding to any TCP port (default: only common Telegram ports 80/88/443/8443/5222/853)
-- `--max-sessions N`    max concurrent sessions (default 128)
+- `--listen HOST:PORT`   listen address (default `0.0.0.0:7443`)
+- `--key PATH`           identity key file (32-byte ed25519 seed + 32-byte x25519 private key). Generated on first run.
+- `--backend HOST:PORT`  fixed MTProto backend (e.g. local gramsrv). If set, client CONNECT target is ignored.
+- `--allow-any-port`     allow forwarding to any TCP port (default: only common Telegram ports 80/88/443/8443/5222/853; ignored with `--backend`)
+- `--max-sessions N`     max concurrent sessions (default 128)
 
 On first start the server prints its Ed25519 public key and fingerprint. Pin
 this key in the client.

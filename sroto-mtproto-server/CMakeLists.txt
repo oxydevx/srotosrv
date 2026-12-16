@@ -25,6 +25,9 @@ add_subdirectory("${SRTO_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/srto")
 
 add_executable(sroto-mtproto-server
     src/main.cpp
+    src/mtproto/transport.cpp
+    src/mtproto/handshake.cpp
+    src/mtproto/rpc.cpp
 )
 
 target_include_directories(sroto-mtproto-server PRIVATE
