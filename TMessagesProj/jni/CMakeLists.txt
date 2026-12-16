@@ -292,7 +292,8 @@ target_sources(${NATIVE_LIB} PRIVATE
         third_party/xiph/opusfile/src/opusfile.c
         third_party/xiph/opusfile/src/stream.c
         third_party/xiph/ogg/src/bitwise.c
-        third_party/xiph/ogg/src/framing.c)
+        third_party/xiph/ogg/src/framing.c
+        sroto_bridge/sroto_mtproto_bridge.cpp)
 
 target_include_directories(${NATIVE_LIB} PUBLIC
         third_party/xiph/opus/include
@@ -322,6 +323,7 @@ target_include_directories(${NATIVE_LIB} PUBLIC
 )
 
 target_compile_definitions(${NATIVE_LIB} PRIVATE SROTO_BRIDGE_ENABLED)
+set_source_files_properties(sroto_bridge/sroto_mtproto_bridge.cpp PROPERTIES COMPILE_FLAGS "-std=c++20")
 target_link_options(${NATIVE_LIB} PRIVATE "-Wl,-z,max-page-size=16384")
 target_link_options(${NATIVE_LIB} PRIVATE "-Wl,-z,common-page-size=16384")
 target_link_options(${NATIVE_LIB} PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map")

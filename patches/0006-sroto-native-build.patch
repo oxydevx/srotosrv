@@ -1,21 +1,21 @@
 diff -ruN a/TMessagesProj/jni/CMakeLists.txt b/TMessagesProj/jni/CMakeLists.txt
---- a/TMessagesProj/jni/CMakeLists.txt	2026-12-16 11:21:52.773637932 +0000
-+++ b/TMessagesProj/jni/CMakeLists.txt	2026-12-16 11:21:52.777637926 +0000
-@@ -292,8 +292,7 @@
+--- a/TMessagesProj/jni/CMakeLists.txt	2026-12-16 19:21:19.749481246 +0000
++++ b/TMessagesProj/jni/CMakeLists.txt	2026-12-16 19:21:19.753481242 +0000
+@@ -292,7 +292,8 @@
          third_party/xiph/opusfile/src/opusfile.c
          third_party/xiph/opusfile/src/stream.c
          third_party/xiph/ogg/src/bitwise.c
--        third_party/xiph/ogg/src/framing.c
--        sroto_bridge/sroto_mtproto_bridge.cpp)
-+        third_party/xiph/ogg/src/framing.c)
+-        third_party/xiph/ogg/src/framing.c)
++        third_party/xiph/ogg/src/framing.c
++        sroto_bridge/sroto_mtproto_bridge.cpp)
  
  target_include_directories(${NATIVE_LIB} PUBLIC
          third_party/xiph/opus/include
-@@ -323,7 +322,6 @@
+@@ -322,6 +323,7 @@
  )
  
  target_compile_definitions(${NATIVE_LIB} PRIVATE SROTO_BRIDGE_ENABLED)
--set_target_properties(${NATIVE_LIB} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
++set_source_files_properties(sroto_bridge/sroto_mtproto_bridge.cpp PROPERTIES COMPILE_FLAGS "-std=c++20")
  target_link_options(${NATIVE_LIB} PRIVATE "-Wl,-z,max-page-size=16384")
  target_link_options(${NATIVE_LIB} PRIVATE "-Wl,-z,common-page-size=16384")
  target_link_options(${NATIVE_LIB} PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
