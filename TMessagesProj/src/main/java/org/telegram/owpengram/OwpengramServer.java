@@ -11,6 +11,8 @@ public class OwpengramServer {
     public String description = "";
     public String rsaPublicKey = "";
     public long rsaKeyFingerprint = 0;
+    public String ed25519PublicKey = "";
+    public String x25519PublicKey = "";
     public String logoPath = "";
     public boolean isOfficial;
     public boolean isTelegram;

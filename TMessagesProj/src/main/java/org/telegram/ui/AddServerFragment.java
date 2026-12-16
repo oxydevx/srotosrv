@@ -56,6 +56,7 @@ public class AddServerFragment extends BaseFragment {
     private ProgressBar addressSpinner;
     private EditTextBoldCursor descField;
     private EditTextBoldCursor rsaField;
+    private EditTextBoldCursor x25519Field;
     private EditTextBoldCursor mainDcField;
     private View mainDcRow;
     private View multiDcToggle;
@@ -183,10 +184,15 @@ public class AddServerFragment extends BaseFragment {
         mainDcRow = mainDcContainer;
 
         addDividerToCard(section3, context);
-        rsaField = buildField(context, "RSA Public Key (PEM)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE, EditorInfo.IME_ACTION_DONE);
-        rsaField.setMinLines(3);
+        rsaField = buildField(context, "Ed25519 Public Key (hex)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE, EditorInfo.IME_ACTION_NEXT);
+        rsaField.setMinLines(2);
         rsaField.setGravity(Gravity.TOP);
         addFieldToCard(section3, rsaField, true);
+        addDividerToCard(section3, context);
+        x25519Field = buildField(context, "X25519 Public Key (hex)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE, EditorInfo.IME_ACTION_DONE);
+        x25519Field.setMinLines(2);
+        x25519Field.setGravity(Gravity.TOP);
+        addFieldToCard(section3, x25519Field, true);
         section3.setVisibility(View.GONE);
         advancedSection = section3;
         content.addView(section3);
@@ -202,7 +208,8 @@ public class AddServerFragment extends BaseFragment {
             addressField.setText(editingServer.port > 0
                     ? editingServer.host + ":" + editingServer.port
                     : editingServer.host);
-            rsaField.setText(editingServer.rsaPublicKey);
+            rsaField.setText(editingServer.ed25519PublicKey != null && !editingServer.ed25519PublicKey.isEmpty() ? editingServer.ed25519PublicKey : editingServer.rsaPublicKey);
+            if (x25519Field != null) x25519Field.setText(editingServer.x25519PublicKey != null ? editingServer.x25519PublicKey : "");
             mainDcField.setText(String.valueOf(editingServer.mainDcId > 0
                     ? editingServer.mainDcId : DEFAULT_SINGLE_MAIN_DC));
             multiDcEnabled = editingServer.multiDc;
@@ -419,7 +426,9 @@ public class AddServerFragment extends BaseFragment {
         server.host        = host;
         server.port        = port;
         server.description = descField.getText().toString().trim();
-        server.rsaPublicKey = rsaField.getText().toString().trim();
+        server.ed25519PublicKey = rsaField.getText().toString().trim();
+        server.rsaPublicKey = server.ed25519PublicKey;
+        server.x25519PublicKey = x25519Field != null ? x25519Field.getText().toString().trim() : "";
         server.multiDc     = multiDcEnabled;
         server.mainDcId    = mainDc;
         if (fetchedLogoPath != null) {

@@ -90,24 +90,27 @@ public class OwpengramServers {
 
     // --- Built-in servers ---
 
-    public static OwpengramServer owpengramServer() {
+    public static OwpengramServer srotoServer() {
         OwpengramServer s = new OwpengramServer();
         s.id                 = ID_OWPENGRAM;
-        s.name               = "OwpenGram";
-        s.description        = "This is a test OwpenGram server.";
-        s.host               = DEFAULT_HOST;
-        s.port               = DEFAULT_PORT;
+        s.name               = "SRoto MTProto Server";
+        s.description        = "Our SRoto server (MTProto-over-SRoto). 48.102.204.248:7443";
+        s.host               = "48.102.204.248";
+        s.port               = 7443;
         s.isOfficial         = true;
         s.isTelegram         = false;
         s.multiDc            = false;
         s.mainDcId           = 1;
-        s.rsaPublicKey       = OWPENGRAM_RSA_KEY;
-        s.rsaKeyFingerprint  = OWPENGRAM_RSA_FINGERPRINT;
-        // Whatever the operator has since set on the server itself wins over
-        // the shipped defaults -- see refreshServersInfo(). Only name,
-        // description and logo: host/port/key above stay compiled-in.
+        s.rsaPublicKey       = ""; // not used; SRoto uses ed25519/x25519
+        s.rsaKeyFingerprint  = 0;
+        s.ed25519PublicKey   = "da57ab66bdcb809c9522466a07d2212a6fa17e6b6e49623f58844fab536d72f5";
+        s.x25519PublicKey    = "3a83206c87dd2cf3a02d1d0f47b06db045a0ebc99dbce074b1f02f51da3f9705";
         applyBuiltinIdentity(s);
         return s;
+    }
+
+    public static OwpengramServer owpengramServer() {
+        return srotoServer();
     }
 
     public static OwpengramServer telegramServer() {
@@ -130,9 +133,7 @@ public class OwpengramServers {
 
     public static List<OwpengramServer> listServers() {
         List<OwpengramServer> result = new ArrayList<>();
-        result.add(telegramServer());
-        result.add(owpengramServer());
-        result.addAll(loadCustomServers());
+        result.add(srotoServer());
         return result;
     }
 
