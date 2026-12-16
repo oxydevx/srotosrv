@@ -567,31 +567,50 @@ static void serve_plain_api(int fd, const srts::session::ServerKeypair& identity
                     return;
                 }
                 if (ctor == 0xda9b0d0d && bl >= 8) { // invokeWithLayer
-                    uint32_t inner_ctor=0; std::memcpy(&inner_ctor,b+8,4);
-                    // if initConnection inside
-                    if (inner_ctor == 0xc1cd5ea9) {
-                        // initConnection has many fields; try to find nested query at end is hard.
-                        // respond to initConnection wrapper by acking and returning config-like ok
-                    }
-                    // try to extract nested query: skip layer(4)+ctor(4)+initConnection... complex
-                    // fallback: treat as needing specific handling
                     smt::mtproto::TlReader r(b, bl);
-                    try {
-                        r.read_u32(); // invokeWithLayer
-                        r.read_i32(); // layer
-                        // inner query follows - parse its ctor
-                        uint32_t inner2 = r.read_u32();
-                        if (inner2 == 0xc1cd5ea9) {
-                            // initConnection#c1cd5ea9 flags api_id device_model system_version app_version system_lang_code lang_pack lang_code ...
-                            // skip fields roughly; easier respond with help.getConfig result
+                    r.read_u32(); // ctor
+                    r.read_i32(); // layer
+                    uint32_t inner = r.read_u32();
+                    if (inner == 0xc1cd5ea9) { // initConnection
+                        // flags:int api_id:int device_model:string system_version:string app_version:string system_lang_code:string lang_pack:string lang_code:string [proxy/params/lang_pack?]
+                        try {
+                            int32_t flags = r.read_i32();
+                            (void)flags;
+                            r.read_i32(); // api_id
+                            r.read_string(); // device_model
+                            r.read_string(); // system_version
+                            r.read_string(); // app_version
+                            r.read_string(); // system_lang_code
+                            r.read_string(); // lang_pack
+                            r.read_string(); // lang_code
+                            // optional fields based on flags (proxy, params, etc.) - skip best-effort by scanning for nested query
+                            // remaining is the actual query
+                            // but easier: scan rest of buffer for known method ctors
+                        } catch(...) {}
+                        // fallback: scan for known query constructors in remaining bytes
+                        bool found=false;
+                        for (size_t i = (size_t)(r.p - b); i + 4 <= bl; i++) {
+                            uint32_t c=0; std::memcpy(&c,b+i,4);
+                            if (c==0xc4f9186b||c==0xa677244f||c==0x8d52a951||c==0xaac7b717||c==0x1fb33026||c==0x0d91a548||c==0x5dd69e12||c==0xedd4882a||c==0x8fc711d||c==0x3e72ba19||c==0xe9aa0a24||c==0x3ef1a9bf||c==0x7abe77ec) {
+                                smt::mtproto::TlReader rq(b+i, bl-i);
+                                uint32_t qc=rq.read_u32();
+                                auto res = rpc.dispatch(qc, rq, ss, mid);
+                                to_answer.push_back({mid,res});
+                                found=true; break;
+                            }
                         }
-                        // dispatch inner2 with remaining reader
-                        auto res = rpc.dispatch(inner2, r, ss, mid);
+                        if (!found) {
+                            smt::mtproto::TlReader rq2(b, bl);
+                            auto res = rpc.dispatch(0xc4f9186b, rq2, ss, mid); // default to config
+                            to_answer.push_back({mid,res});
+                        }
+                        return;
+                    } else {
+                        // invokeWithLayer wrapping some other query directly
+                        auto res = rpc.dispatch(inner, r, ss, mid);
                         to_answer.push_back({mid,res});
-                    } catch(...) {
-                        to_answer.push_back({mid, rpc.dispatch(0, r, ss, mid)});
+                        return;
                     }
-                    return;
                 }
                 if (ctor == 0xc1cd5ea9) {
                     // initConnection - respond with config
