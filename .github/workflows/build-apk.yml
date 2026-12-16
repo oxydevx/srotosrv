@@ -83,13 +83,17 @@ jobs:
             keytool -genkeypair -v               -storetype PKCS12               -keystore TMessagesProj/config/release.keystore               -alias androidkey               -keyalg RSA -keysize 2048 -validity 10000               -storepass android -keypass android               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build debug APK
+      - name: Build APK (standalone/debug)
         run: |
           chmod +x ./gradlew || true
-          # Try common module/flavor task names used by Telegram forks.
           set -e
-          if ./gradlew :TMessagesProj_App:tasks --all | grep -q "assembleAfatDebug"; then
+          # Prefer standalone (installable APK) then debug.
+          if ./gradlew :TMessagesProj_App:tasks --all | grep -q "assembleAfatStandalone"; then
+            ./gradlew :TMessagesProj_App:assembleAfatStandalone --stacktrace
+          elif ./gradlew :TMessagesProj_App:tasks --all | grep -q "assembleAfatDebug"; then
             ./gradlew :TMessagesProj_App:assembleAfatDebug --stacktrace
+          elif ./gradlew :TMessagesProj_App:tasks --all | grep -q "assembleStandalone"; then
+            ./gradlew :TMessagesProj_App:assembleStandalone --stacktrace
           elif ./gradlew :TMessagesProj_App:tasks --all | grep -q "assembleDebug"; then
             ./gradlew :TMessagesProj_App:assembleDebug --stacktrace
           else
