@@ -105,23 +105,7 @@ jobs:
             **/build/outputs/apk/**/*.apk
           if-no-files-found: warn
 
-      - name: Build release APK (unsigned unless signing secrets provided)
-        if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
-        env:
-          STORE_FILE: ${{ secrets.STORE_FILE }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          # Release build may require signing config; skip gracefully if not configured.
-          ./gradlew :TMessagesProj_App:assembleAfatRelease --stacktrace || echo "Release build skipped/failed (signing config may be required)."
-        continue-on-error: true
-
-      - name: Upload release APKs
-        if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: owpengram-release-apks
-          path: |
-            TMessagesProj_App/build/outputs/apk/**/*release*.apk
-          if-no-files-found: ignore
+      # Release build disabled by default (slow; enable manually if signing is configured).
+      # - name: Build release APK (unsigned unless signing secrets provided)
+      #   if: ${{ github.ref == 'refs/heads/main' }}
+      #   run: ./gradlew :TMessagesProj_App:assembleAfatRelease --stacktrace
