@@ -410,55 +410,6 @@ static void send_app_bytes(srts::session::Channel& chan, srts::net::Connection& 
     }
 }
 
-static void serve_api(srts::session::Channel& chan, srts::net::Connection& conn, const srts::session::ServerKeypair& identity) {
-    smt::mtproto::Handshake hs(identity);
-    smt::mtproto::Transport transport;
-    smt::mtproto::RpcDispatcher rpc;
-    smt::mtproto::SessionState ss;
-    ss.server_salt = 0x123456789abcdef0ULL;
-    (void)rpc; (void)ss;
-
-    std::array<srts::Byte, 4096> cellbuf{};
-    std::array<srts::Byte, srts::session::Channel::recv_buffer_size> plainbuf{};
-    bool got_connect = false;
-
-    for (;;) {
-        auto rc = conn.read_cell(srts::MutableBytes(cellbuf.data(), cellbuf.size()));
-        if (!rc) { std::fprintf(stderr, "[api] connection closed\n"); return; }
-        auto rr = chan.recv_cell(srts::Bytes(cellbuf.data(), *rc), srts::MutableBytes(plainbuf.data(), plainbuf.size()));
-        if (!rr) { std::fprintf(stderr, "[api] decrypt error\n"); return; }
-        if (rr->type == srts::session::RecvType::Close) return;
-        if (rr->type != srts::session::RecvType::Application) continue;
-
-        const uint8_t* data = reinterpret_cast<const uint8_t*>(plainbuf.data());
-        size_t len = rr->len;
-        if (len == 0) continue;
-
-        if (!got_connect && len >= 2 && data[0] == 0x01 && data[1] == 0x01) {
-            got_connect = true;
-            std::vector<uint8_t> status = {0x01, 0x00};
-            send_app_bytes(chan, conn, status);
-            std::fprintf(stderr, "[api] SMT1 CONNECT accepted (api mode)\n");
-            continue;
-        }
-        got_connect = true;
-
-        transport.feed(data, len, [&](const uint8_t* payload, size_t plen) {
-            if (plen >= 20) {
-                uint64_t auth_key_id = 0; std::memcpy(&auth_key_id, payload, 8);
-                if (auth_key_id == 0) {
-                    auto replies = hs.handle_unencrypted(payload, plen);
-                    for (auto &r : replies) {
-                        auto enc = transport.encode(r.data(), r.size());
-                        send_app_bytes(chan, conn, enc);
-                    }
-                    return;
-                }
-                std::fprintf(stderr, "[api] encrypted msg len=%zu (encrypted RPC dispatch TODO - needs session auth_key storage)\n", plen);
-            }
-        });
-    }
-}
 static std::vector<uint8_t> mtproto_encrypt(const std::array<uint8_t,256>& auth_key, uint64_t salt, uint64_t session_id, uint64_t msg_id, uint32_t seqno, const std::vector<uint8_t>& body) {
     // inner: salt(8)+session_id(8)+msg_id(8)+seqno(4)+len(4)+body + padding(0..15) to align 16 and min 12 bytes padding
     std::vector<uint8_t> inner;
@@ -515,6 +466,102 @@ static bool mtproto_decrypt(const std::array<uint8_t,256>& auth_key, const uint8
     return true;
 }
 
+static void serve_api(srts::session::Channel& chan, srts::net::Connection& conn, const srts::session::ServerKeypair& identity) {
+    smt::mtproto::Handshake hs(identity);
+    smt::mtproto::Transport transport;
+    smt::mtproto::RpcDispatcher rpc;
+    smt::mtproto::SessionState ss;
+    ss.server_salt = 0x123456789abcdef0ULL;
+    uint64_t server_msg_id = 1;
+
+    std::array<srts::Byte, 4096> cellbuf{};
+    std::array<srts::Byte, srts::session::Channel::recv_buffer_size> plainbuf{};
+    bool got_connect = false;
+
+    for (;;) {
+        auto rc = conn.read_cell(srts::MutableBytes(cellbuf.data(), cellbuf.size()));
+        if (!rc) { std::fprintf(stderr, "[api] connection closed\n"); return; }
+        auto rr = chan.recv_cell(srts::Bytes(cellbuf.data(), *rc), srts::MutableBytes(plainbuf.data(), plainbuf.size()));
+        if (!rr) { std::fprintf(stderr, "[api] decrypt error\n"); return; }
+        if (rr->type == srts::session::RecvType::Close) return;
+        if (rr->type != srts::session::RecvType::Application) continue;
+
+        const uint8_t* data = reinterpret_cast<const uint8_t*>(plainbuf.data());
+        size_t len = rr->len;
+        if (len == 0) continue;
+
+        if (!got_connect && len >= 2 && data[0] == 0x01 && data[1] == 0x01) {
+            got_connect = true;
+            std::vector<uint8_t> status = {0x01, 0x00};
+            send_app_bytes(chan, conn, status);
+            std::fprintf(stderr, "[api] SMT1 CONNECT accepted (api mode)\n");
+            continue;
+        }
+        got_connect = true;
+
+        transport.feed(data, len, [&](const uint8_t* payload, size_t plen) {
+            if (plen < 20) return;
+            uint64_t auth_key_id = 0; std::memcpy(&auth_key_id, payload, 8);
+            if (auth_key_id == 0) {
+                auto replies = hs.handle_unencrypted(payload, plen);
+                for (auto &r : replies) {
+                    auto enc = transport.encode(r.data(), r.size());
+                    send_app_bytes(chan, conn, enc);
+                }
+                return;
+            }
+            if (!hs.has_auth_key) { std::fprintf(stderr, "[api] encrypted but no auth_key\n"); return; }
+            uint64_t session_id=0, msg_id=0; uint32_t seqno=0; std::vector<uint8_t> body;
+            if (!mtproto_decrypt(hs.auth_key, payload, plen, session_id, msg_id, seqno, body)) { std::fprintf(stderr, "[api] decrypt fail\n"); return; }
+            ss.session_id = session_id;
+            std::vector<std::pair<uint64_t,std::vector<uint8_t>>> to_answer;
+            std::function<void(const uint8_t*,size_t,uint64_t)> handle_one;
+            handle_one = [&](const uint8_t* b, size_t bl, uint64_t mid){
+                if (bl < 4) return;
+                uint32_t ctor=0; std::memcpy(&ctor,b,4);
+                if (ctor == 0x73f1f8dc && bl >= 8) { // msg_container
+                    uint32_t count=0; std::memcpy(&count,b+4,4);
+                    size_t off=8;
+                    for (uint32_t i=0;i<count && off+16 <= bl;i++){
+                        uint64_t imid=0; std::memcpy(&imid,b+off,8);
+                        uint32_t ilen=0; std::memcpy(&ilen,b+off+12,4);
+                        off+=16; if (off+ilen > bl) break;
+                        handle_one(b+off, ilen, imid); off+=ilen;
+                    }
+                    return;
+                }
+                if (ctor == 0x62d6b459 || ctor == 0x58e4a740) return; // msgs_ack / rpc_drop_answer
+                if (ctor == 0xda9b0d0d && bl >= 8) { // invokeWithLayer
+                    smt::mtproto::TlReader r(b, bl); r.read_u32(); r.read_i32();
+                    uint32_t inner = r.read_u32();
+                    if (inner == 0xc1cd5ea9) {
+                        try { int32_t flags=r.read_i32(); (void)flags; r.read_i32(); r.read_string(); r.read_string(); r.read_string(); r.read_string(); r.read_string(); r.read_string(); } catch(...) {}
+                        bool found=false;
+                        for (size_t i = (size_t)(r.p - b); i + 4 <= bl; i++) {
+                            uint32_t c=0; std::memcpy(&c,b+i,4);
+                            if (c==0xc4f9186b||c==0xa677244f||c==0x8d52a951||c==0xaac7b717||c==0x1fb33026||c==0x0d91a548||c==0x5dd69e12||c==0xedd4882a||c==0x8fc711d||c==0x3e72ba19||c==0xe9aa0a24||c==0x3ef1a9bf||c==0x7abe77ec) {
+                                smt::mtproto::TlReader rq(b+i, bl-i); uint32_t qc=rq.read_u32(); auto res = rpc.dispatch(qc, rq, ss, mid); to_answer.push_back({mid,res}); found=true; break;
+                            }
+                        }
+                        if (!found) { smt::mtproto::TlReader rq2(b, bl); auto res = rpc.dispatch(0xc4f9186b, rq2, ss, mid); to_answer.push_back({mid,res}); }
+                        return;
+                    } else { auto res = rpc.dispatch(inner, r, ss, mid); to_answer.push_back({mid,res}); return; }
+                }
+                if (ctor == 0xc1cd5ea9) { smt::mtproto::TlReader rr2(b, bl); rr2.read_u32(); auto res = rpc.dispatch(0xc4f9186b, rr2, ss, mid); to_answer.push_back({mid,res}); return; }
+                smt::mtproto::TlReader r(b, bl); uint32_t c=r.read_u32(); auto res = rpc.dispatch(c, r, ss, mid); to_answer.push_back({mid,res});
+            };
+            handle_one(body.data(), body.size(), msg_id);
+            for (auto &ans : to_answer) {
+                std::vector<uint8_t> body2; auto push64=[&](uint64_t v){ uint8_t*b=(uint8_t*)&v; body2.insert(body2.end(),b,b+8); }; auto push32=[&](uint32_t v){ uint8_t*b=(uint8_t*)&v; body2.insert(body2.end(),b,b+4); };
+                push32(0xf35c6d01); push64(ans.first); body2.insert(body2.end(), ans.second.begin(), ans.second.end());
+                uint64_t smid = (msg_id + (++server_msg_id)*4) | 1;
+                auto encp = mtproto_encrypt(hs.auth_key, ss.server_salt, session_id, smid, 1, body2);
+                auto framed = transport.encode(encp.data(), encp.size());
+                send_app_bytes(chan, conn, framed);
+            }
+        });
+    }
+}
 static void serve_plain_api(int fd, const srts::session::ServerKeypair& identity) {
     smt::mtproto::Handshake hs(identity);
     smt::mtproto::Transport transport;
