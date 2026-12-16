@@ -90,19 +90,7 @@ bool make_certificate(EVP_PKEY** out_pkey, X509** out_cert) noexcept {
     X509V3_CTX v3ctx;
     X509V3_set_ctx(&v3ctx, x, x, nullptr, nullptr, 0);
 
-    X509_EXTENSION* ext_bc =
-        X509V3_EXT_conf_nid(nullptr, &v3ctx, NID_basic_constraints,
-                            "critical,CA:FALSE");
-    if (ext_bc) {
-        X509_add_ext(x, ext_bc, -1);
-        X509_EXTENSION_free(ext_bc);
-    }
-    X509_EXTENSION* ext_san = X509V3_EXT_conf_nid(
-        nullptr, &v3ctx, NID_subject_alt_name, "DNS:localhost,IP:127.0.0.1");
-    if (ext_san) {
-        X509_add_ext(x, ext_san, -1);
-        X509_EXTENSION_free(ext_san);
-    }
+    // Extensions omitted for BoringSSL compat (self-signed tunnel cert).
 
     if (X509_sign(x, pkey, EVP_sha256()) <= 0) {
         X509_free(x);
