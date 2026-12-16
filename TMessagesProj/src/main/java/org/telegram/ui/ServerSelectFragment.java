@@ -294,6 +294,29 @@ public class ServerSelectFragment extends BaseFragment {
         if (getParentActivity() == null) return;
         final int targetAccount = (loginAccount >= 0) ? loginAccount : currentAccount;
 
+        // For our SRoto server, enable SRoto transport (tunnel) automatically.
+        if (server.ed25519PublicKey != null && !server.ed25519PublicKey.isEmpty()) {
+            org.telegram.utils.proxy.ProxySettings sroto = org.telegram.utils.proxy.ProxySettings.builder()
+                    .setType(org.telegram.utils.proxy.ProxySettings.Type.SROTO)
+                    .setAddress(server.host)
+                    .setPort(server.port)
+                    .setSecret(server.ed25519PublicKey)
+                    .build();
+            android.content.SharedPreferences prefs = org.telegram.messenger.MessagesController.getGlobalMainSettings();
+            prefs.edit()
+                    .putBoolean("proxy_enabled", true)
+                    .putString("proxy_ip", sroto.getAddress())
+                    .putInt("proxy_port", sroto.getPort())
+                    .putString("proxy_user", "")
+                    .putString("proxy_pass", "")
+                    .putString("proxy_secret", sroto.getSecret())
+                    .putInt("proxy_type", org.telegram.utils.proxy.ProxySettings.typeToInt(sroto.getType()))
+                    .apply();
+            org.telegram.messenger.SharedConfig.currentProxy = new org.telegram.messenger.SharedConfig.ProxyInfo(sroto);
+            org.telegram.messenger.SharedConfig.addProxy(org.telegram.messenger.SharedConfig.currentProxy);
+            org.telegram.tgnet.ConnectionsManager.setProxySettings(true, sroto);
+        }
+
         OwpengramServers.setServerForAccount(server.id, targetAccount);
         OwpengramServers.applyServerToAccount(server, targetAccount); // resetKeys=true
         ConnectionsManager.getInstance(targetAccount).resumeNetworkMaybe();
