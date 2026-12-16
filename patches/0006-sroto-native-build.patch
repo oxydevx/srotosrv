@@ -1,74 +1,13 @@
 diff -ruN a/TMessagesProj/jni/CMakeLists.txt b/TMessagesProj/jni/CMakeLists.txt
---- a/TMessagesProj/jni/CMakeLists.txt	2026-12-16 10:06:44.162970909 +0000
-+++ b/TMessagesProj/jni/CMakeLists.txt	2026-12-16 10:06:44.162970909 +0000
-@@ -103,6 +103,36 @@
-         ${CMAKE_CURRENT_BINARY_DIR}/prisma
-         EXCLUDE_FROM_ALL)
+--- a/TMessagesProj/jni/CMakeLists.txt	2026-12-16 10:14:02.142526972 +0000
++++ b/TMessagesProj/jni/CMakeLists.txt	2026-12-16 10:14:02.142526972 +0000
+@@ -130,7 +130,8 @@
+         ${CMAKE_CURRENT_SOURCE_DIR}/openssl/include
+         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/boringssl/include
+         ${CMAKE_CURRENT_SOURCE_DIR}/prebuild/include/${ANDROID_ABI})
+-target_compile_options(sroto_srts PRIVATE -std=c++20 -O2 -DSROTO_BRIDGE_ENABLED)
++set_target_properties(sroto_srts PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
++target_compile_options(sroto_srts PRIVATE -O2 -DSROTO_BRIDGE_ENABLED)
+ target_link_libraries(sroto_srts PUBLIC ssl crypto)
  
-+#sroto (SRoto MTProto tunnel)
-+add_library(sroto_srts STATIC
-+        sroto_lib/src/common/log.cpp
-+        sroto_lib/src/crypto/random.cpp
-+        sroto_lib/src/crypto/sha256.cpp
-+        sroto_lib/src/crypto/hkdf.cpp
-+        sroto_lib/src/crypto/x25519.cpp
-+        sroto_lib/src/crypto/ed25519.cpp
-+        sroto_lib/src/crypto/aead.cpp
-+        sroto_lib/src/protocol/bstream.cpp
-+        sroto_lib/src/protocol/cell.cpp
-+        sroto_lib/src/protocol/padding.cpp
-+        sroto_lib/src/session/keypair.cpp
-+        sroto_lib/src/session/keyschedule.cpp
-+        sroto_lib/src/session/handshake.cpp
-+        sroto_lib/src/session/channel.cpp
-+        sroto_lib/src/transport/scheduler.cpp
-+        sroto_lib/src/net/event_loop.cpp
-+        sroto_lib/src/net/connection.cpp
-+        sroto_lib/src/transport/tls_context.cpp
-+        sroto_lib/src/transport/tls_stream.cpp
-+        sroto_lib/src/transport/decoy.cpp)
-+target_include_directories(sroto_srts PUBLIC
-+        ${CMAKE_CURRENT_SOURCE_DIR}/sroto_lib/include
-+        ${CMAKE_CURRENT_SOURCE_DIR}/openssl/include
-+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/boringssl/include
-+        ${CMAKE_CURRENT_SOURCE_DIR}/prebuild/include/${ANDROID_ABI})
-+target_compile_options(sroto_srts PRIVATE -std=c++20 -O2 -DSROTO_BRIDGE_ENABLED)
-+target_link_libraries(sroto_srts PUBLIC ssl crypto)
-+
  #tgnet
- add_library(tgnet STATIC
-         openssl/aes_ige.c
-@@ -261,7 +291,8 @@
-         third_party/xiph/opusfile/src/opusfile.c
-         third_party/xiph/opusfile/src/stream.c
-         third_party/xiph/ogg/src/bitwise.c
--        third_party/xiph/ogg/src/framing.c)
-+        third_party/xiph/ogg/src/framing.c
-+        sroto_bridge/sroto_mtproto_bridge.cpp)
- 
- target_include_directories(${NATIVE_LIB} PUBLIC
-         third_party/xiph/opus/include
-@@ -276,6 +307,7 @@
-         third_party/boringssl/include
-         openssl/include
-         prebuild/include/${ANDROID_ABI}
-+        sroto_lib/include
-         third_party/ffmpeg
-         third_party/libvpx
-         third_party/dav1d/include
-@@ -289,6 +321,7 @@
-         td/tde2e/td/e2e
- )
- 
-+target_compile_definitions(${NATIVE_LIB} PRIVATE SROTO_BRIDGE_ENABLED)
- target_link_options(${NATIVE_LIB} PRIVATE "-Wl,-z,max-page-size=16384")
- target_link_options(${NATIVE_LIB} PRIVATE "-Wl,-z,common-page-size=16384")
- target_link_options(${NATIVE_LIB} PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
-@@ -299,6 +332,7 @@
-         wasm
-         tgcalls_tp
-         tgnet
-+        sroto_srts
-         prisma
-         tlottie
-         wallet_engine_jni

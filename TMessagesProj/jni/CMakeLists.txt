@@ -130,7 +130,8 @@ target_include_directories(sroto_srts PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/openssl/include
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/boringssl/include
         ${CMAKE_CURRENT_SOURCE_DIR}/prebuild/include/${ANDROID_ABI})
-target_compile_options(sroto_srts PRIVATE -std=c++20 -O2 -DSROTO_BRIDGE_ENABLED)
+set_target_properties(sroto_srts PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_compile_options(sroto_srts PRIVATE -O2 -DSROTO_BRIDGE_ENABLED)
 target_link_libraries(sroto_srts PUBLIC ssl crypto)
 
 #tgnet
