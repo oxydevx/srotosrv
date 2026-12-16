@@ -109,7 +109,7 @@ static bool send_app(srts::session::Channel& chan, srts::net::Connection& conn,
     while (off < len) {
         const size_t chunk = std::min<size_t>(len - off, srts::session::Channel::max_plaintext_size);
         size_t ridx = 0;
-        if (auto r = srts::crypto::random_array<8>()) ridx = static_cast<size_t>((*r)[0]) & 3u;
+        if (auto r = srts::crypto::random_array<8>()) ridx = static_cast<size_t>(static_cast<unsigned char>((*r)[0])) & 3u;
         auto sr = chan.send_application(Bytes(data + off, chunk), ridx);
         if (!sr) return false;
         for (size_t i = 0; i < sr->count; ++i) {
@@ -123,14 +123,12 @@ static bool send_app(srts::session::Channel& chan, srts::net::Connection& conn,
 // SMT1 CONNECT frame
 static std::vector<Byte> build_connect(const std::string& host, uint16_t port) {
     std::vector<Byte> out;
-    out.push_back(0x01); // ver
-    out.push_back(0x01); // CONNECT
-    // Use domain atyp (0x02) for simplicity (works for IPs and hostnames)
+    out.push_back(static_cast<Byte>(0x01)); // ver
+    out.push_back(static_cast<Byte>(0x01)); // CONNECT
     const size_t hlen = std::min<size_t>(host.size(), 255);
-    out.push_back(0x02);
+    out.push_back(static_cast<Byte>(0x02));
     out.push_back(static_cast<Byte>(hlen));
-    out.insert(out.end(), reinterpret_cast<const Byte*>(host.data()),
-               reinterpret_cast<const Byte*>(host.data()) + hlen);
+    for (size_t i = 0; i < hlen; ++i) out.push_back(static_cast<Byte>(static_cast<unsigned char>(host[i])));
     out.push_back(static_cast<Byte>((port >> 8) & 0xff));
     out.push_back(static_cast<Byte>(port & 0xff));
     return out;
@@ -192,7 +190,10 @@ Java_org_telegram_messenger_SrotoBridge_nativeConnect(
     auto es = srts::crypto::x25519_shared(init->e_priv_c, init->x_pub_s);
     if (!ee || !es) { LOGE("DH failed"); return 0; }
     auto kr = srts::session::derive_session_keys(
-            srts::FixedBytes<32>(*ee), srts::FixedBytes<32>(*es), init->transcript, Bytes{});
+            srts::Bytes(ee->data(), 32),
+            srts::Bytes(es->data(), 32),
+            srts::fixed_bytes<32>(init->transcript),
+            srts::Bytes{});
     if (!kr) { LOGE("key derivation failed"); return 0; }
 
     auto ch = srts::session::Channel::create_client(*kr, init->session_id, init->e_priv_c, init->e_pub_s);
@@ -214,7 +215,7 @@ Java_org_telegram_messenger_SrotoBridge_nativeConnect(
         auto rr = chan->recv_cell(Bytes(buf.data(), *rc), srts::MutableBytes(pbuf.data(), pbuf.size()));
         if (!rr) { LOGE("STATUS decrypt failed"); return 0; }
         if (rr->type != srts::session::RecvType::Application) continue;
-        if (rr->len >= 2 && pbuf[0] == 0x01 && pbuf[1] == 0x00) { ok = true; break; }
+        if (rr->len >= 2 && static_cast<uint8_t>(pbuf[0]) == 0x01 && static_cast<uint8_t>(pbuf[1]) == 0x00) { ok = true; break; }
         LOGE("server rejected CONNECT (status=%u)", rr->len >= 2 ? (unsigned)pbuf[1] : 255u);
         return 0;
     }
