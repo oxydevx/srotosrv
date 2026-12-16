@@ -1,6 +1,6 @@
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SrotoLocalProxy.java b/TMessagesProj/src/main/java/org/telegram/messenger/SrotoLocalProxy.java
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/SrotoLocalProxy.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/SrotoLocalProxy.java	2026-12-16 10:00:12.331277519 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SrotoLocalProxy.java	2026-12-16 11:58:35.734576562 +0000
 @@ -0,0 +1,158 @@
 +package org.telegram.messenger;
 +
@@ -160,35 +160,3 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SrotoLocalProxy.j
 +        }
 +    }
 +}
-diff -ruN a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
---- a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java	2026-12-16 10:00:12.343277503 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java	2026-12-16 10:00:12.327277524 +0000
-@@ -998,15 +998,28 @@
- 
-             if (settings.getType() == ProxySettings.Type.WEB) {
-                 int localPort = WebProxyTransport.start(address, secret);
-+                SrotoLocalProxy.stop();
-                 address = "127.0.0.1";
-                 port = localPort != 0 ? localPort : 9;
-                 username = "";
-                 password = "";
-+            } else if (settings.getType() == ProxySettings.Type.SROTO) {
-+                WebProxyTransport.stop();
-+                // SRoto server gateway: run local SOCKS5 bridge that tunnels via SRoto
-+                SrotoLocalProxy.start(address, port, secret);
-+                int localPort = SrotoLocalProxy.getLocalPort();
-+                address = "127.0.0.1";
-+                port = localPort != 0 ? localPort : 9;
-+                username = "";
-+                password = "";
-+                secret = "";
-             } else {
-                 WebProxyTransport.stop();
-+                SrotoLocalProxy.stop();
-             }
-         } else {
-             WebProxyTransport.stop();
-+            SrotoLocalProxy.stop();
-         }
- 
-         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {

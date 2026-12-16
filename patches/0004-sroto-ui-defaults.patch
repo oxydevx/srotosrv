@@ -1,7 +1,15 @@
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.java	2026-12-16 09:31:25.609532988 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.java	2026-12-16 09:40:03.244856889 +0000
-@@ -100,7 +100,7 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.java	2026-12-16 11:58:35.706576602 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.java	2026-12-16 11:58:35.710576597 +0000
+@@ -53,6 +53,7 @@
+ import org.telegram.messenger.NotificationCenter;
+ import org.telegram.messenger.R;
+ import org.telegram.messenger.SharedConfig;
++import org.telegram.messenger.SrotoBridge;
+ import org.telegram.messenger.SvgHelper;
+ import org.telegram.messenger.Utilities;
+ import org.telegram.utils.proxy.WebProxyTransport;
+@@ -100,7 +101,7 @@
      private TextSettingsCell shareCell;
      private TextSettingsCell pasteCell;
      private SimpleActionBarDoneButton doneItem;
@@ -10,7 +18,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.ja
      private ProxySettings.Type currentType;
  
      private ProxySettings pasteProxySettings;
-@@ -228,7 +228,7 @@
+@@ -228,7 +229,7 @@
                          .setPort(currentType == ProxySettings.Type.WEB ? 0 : Utilities.parseInt(inputFields[FIELD_PORT].getText().toString()))
                          .setUser(currentType == ProxySettings.Type.SOCKS5 ? inputFields[FIELD_USER].getText().toString() : "")
                          .setPassword(currentType == ProxySettings.Type.SOCKS5 ? inputFields[FIELD_PASSWORD].getText().toString() : "")
@@ -19,7 +27,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.ja
                          .build();
  
                      SharedPreferences preferences = MessagesController.getGlobalMainSettings();
-@@ -288,7 +288,7 @@
+@@ -288,7 +289,7 @@
  
          final View.OnClickListener typeCellClickListener = view -> setProxyType(ProxySettings.intToType((Integer) view.getTag()), true);
  
@@ -28,7 +36,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.ja
              ProxySettings.Type t = ProxySettings.intToType(a);
  
              typeCell[a] = new RadioCell(context);
-@@ -298,8 +298,10 @@
+@@ -298,8 +299,10 @@
                  typeCell[a].setText(LocaleController.getString(R.string.UseProxySocks5), t == currentType, true);
              } else if (a == 1) {
                  typeCell[a].setText(LocaleController.getString(R.string.UseProxyTelegram), t == currentType, true);
@@ -40,7 +48,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.ja
              }
              linearLayout2.addView(typeCell[a], LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
              typeCell[a].setOnClickListener(typeCellClickListener);
-@@ -495,7 +497,7 @@
+@@ -495,7 +498,7 @@
                      if (pasteType == ProxySettings.Type.SOCKS5 && i == FIELD_SECRET) {
                          continue;
                      }
@@ -49,7 +57,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.ja
                          continue;
                      }
  
-@@ -535,7 +537,7 @@
+@@ -535,7 +538,7 @@
                                  continue;
                              }
                          }
@@ -58,7 +66,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProxySettingsActivity.ja
                              if (i == FIELD_SECRET || i == FIELD_PORT) {
                                  continue;
                              }
-@@ -797,10 +799,28 @@
+@@ -797,10 +800,28 @@
                  ((View) inputFields[FIELD_USER].getParent()).setVisibility(View.GONE);
                  ((View) inputFields[FIELD_PORT].getParent()).setVisibility(View.GONE);
                  inputFields[FIELD_PORT].setText("443");
