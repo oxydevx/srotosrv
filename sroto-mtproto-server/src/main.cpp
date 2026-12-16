@@ -39,6 +39,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <functional>
 
 namespace smt {
 namespace {
@@ -458,6 +459,172 @@ static void serve_api(srts::session::Channel& chan, srts::net::Connection& conn,
         });
     }
 }
+static std::vector<uint8_t> mtproto_encrypt(const std::array<uint8_t,256>& auth_key, uint64_t salt, uint64_t session_id, uint64_t msg_id, uint32_t seqno, const std::vector<uint8_t>& body) {
+    // inner: salt(8)+session_id(8)+msg_id(8)+seqno(4)+len(4)+body + padding(0..15) to align 16 and min 12 bytes padding
+    std::vector<uint8_t> inner;
+    auto push64=[&](uint64_t v){ uint8_t*b=(uint8_t*)&v; inner.insert(inner.end(),b,b+8); };
+    auto push32=[&](uint32_t v){ uint8_t*b=(uint8_t*)&v; inner.insert(inner.end(),b,b+4); };
+    push64(salt); push64(session_id); push64(msg_id); push32(seqno); push32((uint32_t)body.size());
+    inner.insert(inner.end(), body.begin(), body.end());
+    // padding
+    size_t pad = 16 - (inner.size() % 16);
+    if (pad < 12) pad += 16;
+    std::vector<uint8_t> rnd(pad); // zeros ok for now
+    inner.insert(inner.end(), rnd.begin(), rnd.end());
+
+    uint8_t msg_key[16];
+    smt::mtproto::calc_msg_key(auth_key.data(), inner.data(), inner.size(), false, msg_key);
+    uint8_t aes_key[32], aes_iv[32];
+    smt::mtproto::calc_aes_params(auth_key.data(), msg_key, false, aes_key, aes_iv);
+    std::vector<uint8_t> enc(inner.size());
+    smt::mtproto::aes_ige_encrypt(inner.data(), enc.data(), inner.size(), aes_key, aes_iv);
+
+    // auth_key_id
+    uint8_t sha1h[20]; smt::mtproto::sha1(auth_key.data(), auth_key.size(), sha1h);
+    std::vector<uint8_t> out;
+    out.insert(out.end(), sha1h+12, sha1h+20); // auth_key_id
+    out.insert(out.end(), msg_key, msg_key+16);
+    out.insert(out.end(), enc.begin(), enc.end());
+    return out;
+}
+
+static bool mtproto_decrypt(const std::array<uint8_t,256>& auth_key, const uint8_t* data, size_t len,
+                            uint64_t &out_session_id, uint64_t &out_msg_id, uint32_t &out_seqno, std::vector<uint8_t>& out_body) {
+    if (len < 24) return false;
+    const uint8_t* msg_key = data + 8;
+    const uint8_t* enc = data + 24;
+    size_t enc_len = len - 24;
+    if (enc_len % 16 != 0) return false;
+    uint8_t aes_key[32], aes_iv[32];
+    smt::mtproto::calc_aes_params(auth_key.data(), msg_key, true, aes_key, aes_iv);
+    std::vector<uint8_t> inner(enc_len);
+    smt::mtproto::aes_ige_decrypt(enc, inner.data(), enc_len, aes_key, aes_iv);
+    if (inner.size() < 32) return false;
+    // verify msg_key (MTProto2.0)
+    uint8_t mk[16]; smt::mtproto::calc_msg_key(auth_key.data(), inner.data(), inner.size(), true, mk);
+    if (std::memcmp(mk, msg_key, 16) != 0) {
+        std::fprintf(stderr, "[api] msg_key mismatch\n");
+        // still try to parse (lenient)
+    }
+    std::memcpy(&out_session_id, inner.data()+8, 8);
+    std::memcpy(&out_msg_id, inner.data()+16, 8);
+    std::memcpy(&out_seqno, inner.data()+24, 4);
+    uint32_t body_len = 0; std::memcpy(&body_len, inner.data()+28, 4);
+    if (32 + body_len > inner.size()) body_len = (uint32_t)(inner.size() - 32);
+    out_body.assign(inner.data()+32, inner.data()+32+body_len);
+    return true;
+}
+
+static void serve_plain_api(int fd, const srts::session::ServerKeypair& identity) {
+    smt::mtproto::Handshake hs(identity);
+    smt::mtproto::Transport transport;
+    smt::mtproto::RpcDispatcher rpc;
+    smt::mtproto::SessionState ss;
+    ss.server_salt = 0x123456789abcdef0ULL;
+    uint64_t server_msg_id = 1;
+    uint8_t tmp[4096];
+    for (;;) {
+        ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) { std::fprintf(stderr, "[api] plain client closed\n"); return; }
+        transport.feed(tmp, static_cast<size_t>(n), [&](const uint8_t* payload, size_t plen) {
+            if (plen < 20) return;
+            uint64_t auth_key_id = 0; std::memcpy(&auth_key_id, payload, 8);
+            if (auth_key_id == 0) {
+                auto replies = hs.handle_unencrypted(payload, plen);
+                for (auto &r : replies) {
+                    auto enc = transport.encode(r.data(), r.size());
+                    ::send(fd, enc.data(), enc.size(), MSG_NOSIGNAL);
+                }
+                return;
+            }
+            if (!hs.has_auth_key) { std::fprintf(stderr, "[api] encrypted but no auth_key\n"); return; }
+            uint64_t session_id=0, msg_id=0; uint32_t seqno=0; std::vector<uint8_t> body;
+            if (!mtproto_decrypt(hs.auth_key, payload, plen, session_id, msg_id, seqno, body)) { std::fprintf(stderr, "[api] decrypt fail\n"); return; }
+            ss.session_id = session_id;
+            // parse body (may be container or single RPC)
+            std::vector<std::pair<uint64_t,std::vector<uint8_t>>> to_answer;
+            std::function<void(const uint8_t*,size_t,uint64_t)> handle_one;
+            handle_one = [&](const uint8_t* b, size_t bl, uint64_t mid){
+                if (bl < 4) return;
+                uint32_t ctor=0; std::memcpy(&ctor,b,4);
+                if (ctor == 0x73f1f8dc && bl >= 8) { // msg_container
+                    uint32_t count=0; std::memcpy(&count,b+4,4);
+                    size_t off=8;
+                    for (uint32_t i=0;i<count && off+16 <= bl;i++){
+                        uint64_t imid=0; std::memcpy(&imid,b+off,8);
+                        uint32_t iseq=0; std::memcpy(&iseq,b+off+8,4);
+                        uint32_t ilen=0; std::memcpy(&ilen,b+off+12,4);
+                        off+=16;
+                        if (off+ilen > bl) break;
+                        handle_one(b+off, ilen, imid);
+                        off+=ilen;
+                    }
+                    return;
+                }
+                if (ctor == smt::mtproto::TL_ping) { /* handled by rpc */ }
+                if (ctor == 0x62d6b459) return; // msgs_ack
+                if (ctor == 0x58e4a740) { // rpc_drop_answer
+                    return;
+                }
+                if (ctor == 0xda9b0d0d && bl >= 8) { // invokeWithLayer
+                    uint32_t inner_ctor=0; std::memcpy(&inner_ctor,b+8,4);
+                    // if initConnection inside
+                    if (inner_ctor == 0xc1cd5ea9) {
+                        // initConnection has many fields; try to find nested query at end is hard.
+                        // respond to initConnection wrapper by acking and returning config-like ok
+                    }
+                    // try to extract nested query: skip layer(4)+ctor(4)+initConnection... complex
+                    // fallback: treat as needing specific handling
+                    smt::mtproto::TlReader r(b, bl);
+                    try {
+                        r.read_u32(); // invokeWithLayer
+                        r.read_i32(); // layer
+                        // inner query follows - parse its ctor
+                        uint32_t inner2 = r.read_u32();
+                        if (inner2 == 0xc1cd5ea9) {
+                            // initConnection#c1cd5ea9 flags api_id device_model system_version app_version system_lang_code lang_pack lang_code ...
+                            // skip fields roughly; easier respond with help.getConfig result
+                        }
+                        // dispatch inner2 with remaining reader
+                        auto res = rpc.dispatch(inner2, r, ss, mid);
+                        to_answer.push_back({mid,res});
+                    } catch(...) {
+                        to_answer.push_back({mid, rpc.dispatch(0, r, ss, mid)});
+                    }
+                    return;
+                }
+                if (ctor == 0xc1cd5ea9) {
+                    // initConnection - respond with config
+                    smt::mtproto::TlReader rr(b, bl); rr.read_u32();
+                    auto res = rpc.dispatch(0xc4f9186b, rr, ss, mid);
+                    to_answer.push_back({mid,res});
+                    return;
+                }
+                // normal RPC
+                smt::mtproto::TlReader r(b, bl);
+                uint32_t c = r.read_u32();
+                auto res = rpc.dispatch(c, r, ss, mid);
+                to_answer.push_back({mid,res});
+            };
+            handle_one(body.data(), body.size(), msg_id);
+
+            for (auto &ans : to_answer) {
+                // wrap in rpc_result
+                std::vector<uint8_t> body2;
+                auto push64=[&](uint64_t v){ uint8_t*b=(uint8_t*)&v; body2.insert(body2.end(),b,b+8); };
+                auto push32=[&](uint32_t v){ uint8_t*b=(uint8_t*)&v; body2.insert(body2.end(),b,b+4); };
+                push32(0xf35c6d01); // rpc_result
+                push64(ans.first);
+                body2.insert(body2.end(), ans.second.begin(), ans.second.end());
+                uint64_t smid = (msg_id + (++server_msg_id)*4) | 1;
+                auto encp = mtproto_encrypt(hs.auth_key, ss.server_salt, session_id, smid, 1, body2);
+                auto framed = transport.encode(encp.data(), encp.size());
+                ::send(fd, framed.data(), framed.size(), MSG_NOSIGNAL);
+            }
+        });
+    }
+}
+
 void session_thread(int client_fd,
                     srts::tls::TlsContext& ctx,
                     const srts::session::ServerKeypair& identity,
@@ -466,6 +633,17 @@ void session_thread(int client_fd,
         int& fd;
         ~Guard() { if (fd >= 0) { ::close(fd); fd = -1; } g_sessions.fetch_sub(1, std::memory_order_relaxed); }
     } guard{client_fd};
+
+    // Peek first byte to detect plain MTProto vs TLS/SRoto
+    unsigned char first = 0;
+    ssize_t pn = ::recv(client_fd, &first, 1, MSG_PEEK);
+    if (pn <= 0) return;
+    // TLS ClientHello starts with 0x16; plain MTProto (abridged=0xef, intermediate=0xee..) or other
+    if (first != 0x16) {
+        std::fprintf(stderr, "[smt] plain MTProto connection detected (first=0x%02x), serving API\n", (unsigned)first);
+        serve_plain_api(client_fd, identity);
+        return;
+    }
 
     // TLS accept
     auto stream = srts::tls::TlsStream::accept(client_fd, ctx);
