@@ -301,7 +301,7 @@ public class ProxySettingsActivity extends BaseFragment {
             } else if (a == 2) {
                 typeCell[a].setText(LocaleController.getString(R.string.UseProxyWeb), t == currentType, true);
             } else {
-                typeCell[a].setText("SRoto (MTProto tunnel)", t == currentType, false);
+                typeCell[a].setText("SRoto Server (gateway)", t == currentType, false);
             }
             linearLayout2.addView(typeCell[a], LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
             typeCell[a].setOnClickListener(typeCellClickListener);
@@ -802,7 +802,7 @@ public class ProxySettingsActivity extends BaseFragment {
             } else if (currentType == ProxySettings.Type.SROTO) {
                 bottomCells[0].setVisibility(View.GONE);
                 bottomCells[1].setVisibility(View.VISIBLE);
-                bottomCells[1].setText("SRoto: MTProto-over-SRoto tunnel. Server " + SrotoBridge.DEFAULT_SERVER_HOST + ":" + SrotoBridge.DEFAULT_SERVER_PORT + ". Secret = pinned Ed25519 pubkey (hex).");
+                bottomCells[1].setText("SRoto server gateway (MTProto-over-SRoto). " + SrotoBridge.DEFAULT_SERVER_HOST + ":" + SrotoBridge.DEFAULT_SERVER_PORT + ". Secret = pinned Ed25519 pubkey (hex).");
                 ((View) inputFields[FIELD_SECRET].getParent()).setVisibility(View.VISIBLE);
                 ((View) inputFields[FIELD_PASSWORD].getParent()).setVisibility(View.GONE);
                 ((View) inputFields[FIELD_USER].getParent()).setVisibility(View.GONE);
