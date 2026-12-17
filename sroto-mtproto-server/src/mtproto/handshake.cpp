@@ -61,17 +61,12 @@ std::vector<std::vector<uint8_t>> Handshake::handle_unencrypted(const uint8_t* p
             w.write_raw(nonce.data(), 16);
             w.write_raw(hs.server_nonce.data(), 16);
             w.write_bytes(pq_bytes, 8);
-            // Server identity (no RSA): send ed25519 pub (32) and x25519 pub (32) as bytes fields
+            // fingerprints vector: send our fingerprint as one int64
+            uint64_t fp = 0;
+            std::memcpy(&fp, identity.fingerprint.data(), 8); // little-endian as stored
             w.write_u32(0x1cb5c415); // vector
-            w.write_u32(2);
-            // encode as two int128-like placeholders? better send as bytes in our custom extension:
-            // append custom fields after vector for our server variant
-            w.write_u64(read_u64_le(reinterpret_cast<const uint8_t*>(identity.fingerprint.data())));
-            w.write_u64(read_u64_le(reinterpret_cast<const uint8_t*>(identity.fingerprint.data()+8)));
-            // custom extension (server identity)
-            w.write_u32(0x53494458); // 'SIDX' marker
-            w.write_bytes(reinterpret_cast<const uint8_t*>(identity.ed_pub.data()), 32);
-            w.write_bytes(reinterpret_cast<const uint8_t*>(identity.x_pub.data()), 32);
+            w.write_u32(1);
+            w.write_u64(fp);
 
             out.push_back(wrap_unencrypted((msg_id + 1) | 1, w.b));
             std::fprintf(stderr, "[mtproto] req_pq_multi -> resPQ (ed25519/x25519 identity)\n");
