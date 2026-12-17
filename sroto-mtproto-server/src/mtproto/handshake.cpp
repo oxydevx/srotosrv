@@ -51,8 +51,10 @@ std::vector<std::vector<uint8_t>> Handshake::handle_unencrypted(const uint8_t* p
             hs.has_pq = true;
             sess = hs;
 
-            // PQ placeholder (8 bytes, big-endian as MTProto expects)
-            uint64_t pqv = 0x00000000000015b3ULL * 0x0000000000000e57ULL; // 5555*3671
+            // PQ placeholder (8 bytes, big-endian). Must be semiprime p*q for tgnet factorize.
+            const uint64_t pq_p = 40009ULL;
+            const uint64_t pq_q = 40013ULL;
+            uint64_t pqv = pq_p * pq_q;
             uint8_t pq_bytes[8];
             for(int i=7;i>=0;i--){ pq_bytes[7-i] = (uint8_t)((pqv >> (i*8)) & 0xff); }
 
