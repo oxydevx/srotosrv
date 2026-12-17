@@ -453,23 +453,60 @@ void Handshake::processHandshakeResponse_resPQ(TLObject *message, int64_t messag
             }
         }
 
-        if (keyFingerprint == 0) {
-            // SROTO/custom server: no RSA key match. Use ed25519/x25519 no-RSA mode.
-            if (result->server_public_key_fingerprints.size() > 0) {
-                keyFingerprint = result->server_public_key_fingerprints[0];
-                key = ""; // marker: no RSA
-                srotoMode = true;
-                if (LOGS_ENABLED) DEBUG_D("sroto handshake: entering no-RSA mode, fp=%llx", (unsigned long long)keyFingerprint);
-            } else {
-                if (currentDatacenter->isCdnDatacenter) {
-                    if (LOGS_ENABLED) DEBUG_D("account%u dc%u handshake: can't find valid cdn server public key, type = %d", currentDatacenter->instanceNum, currentDatacenter->datacenterId, handshakeType);
-                    loadCdnConfig(currentDatacenter);
+        // SROTO no-RSA mode: if no known RSA key matched, use x25519/ed25519 handshake.
+        if (keyFingerprint == 0 && result->server_public_key_fingerprints.size() > 0) {
+            srotoMode = true;
+            keyFingerprint = result->server_public_key_fingerprints[0];
+            if (LOGS_ENABLED) DEBUG_D("sroto handshake: no-RSA mode fp=%llx", (unsigned long long)keyFingerprint);
+
+            authServerNonce = new ByteArray(result->server_nonce.get());
+            uint8_t nn[32]; RAND_bytes(nn, 32);
+            if (authNewNonce != nullptr) { delete authNewNonce; authNewNonce = nullptr; }
+            authNewNonce = new ByteArray(nn, 32);
+            memcpy(srotoNewNonce, nn, 32);
+
+            RAND_bytes(srotoClientPriv, 32);
+            srotoClientPriv[0] &= 248; srotoClientPriv[31] &= 127; srotoClientPriv[31] |= 64;
+            {
+                EVP_PKEY *pk = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, srotoClientPriv, 32);
+                if (pk) {
+                    size_t publen = 32;
+                    EVP_PKEY_get_raw_public_key(pk, srotoClientPub, &publen);
+                    EVP_PKEY_free(pk);
                 } else {
-                    if (LOGS_ENABLED) DEBUG_E("account%u dc%u handshake: can't find valid server public key, type = %d", currentDatacenter->instanceNum, currentDatacenter->datacenterId, handshakeType);
-                    beginHandshake(false);
+                    memset(srotoClientPub, 0, 32);
                 }
-                return;
             }
+
+            auto request = new TL_req_DH_params();
+            request->nonce = std::make_unique<ByteArray>(new ByteArray(authNonce));
+            request->server_nonce = std::make_unique<ByteArray>(new ByteArray(authServerNonce));
+            request->p = std::make_unique<ByteArray>(new ByteArray(4));
+            request->p->bytes[0]=0; request->p->bytes[1]=0; request->p->bytes[2]=0x9c; request->p->bytes[3]=0x49;
+            request->q = std::make_unique<ByteArray>(new ByteArray(4));
+            request->q->bytes[0]=0; request->q->bytes[1]=0; request->q->bytes[2]=0x9c; request->q->bytes[3]=0x4d;
+            request->public_key_fingerprint = keyFingerprint;
+            auto plain = new ByteArray(64);
+            memcpy(plain->bytes, srotoClientPub, 32);
+            memcpy(plain->bytes + 32, srotoNewNonce, 32);
+            request->encrypted_data = std::unique_ptr<ByteArray>(plain);
+
+            handshakeState = 2;
+            if (LOGS_ENABLED) DEBUG_D("sroto handshake: sending req_DH_params (no RSA, x25519)");
+            sendAckRequest(messageId);
+            sendRequestData(request, true);
+            return;
+        }
+
+        if (keyFingerprint == 0) {
+            if (currentDatacenter->isCdnDatacenter) {
+                if (LOGS_ENABLED) DEBUG_D("account%u dc%u handshake: can't find valid cdn server public key, type = %d", currentDatacenter->instanceNum, currentDatacenter->datacenterId, handshakeType);
+                loadCdnConfig(currentDatacenter);
+            } else {
+                if (LOGS_ENABLED) DEBUG_E("account%u dc%u handshake: can't find valid server public key, type = %d", currentDatacenter->instanceNum, currentDatacenter->datacenterId, handshakeType);
+                beginHandshake(false);
+            }
+            return;
         }
 
         authServerNonce = new ByteArray(result->server_nonce.get());
