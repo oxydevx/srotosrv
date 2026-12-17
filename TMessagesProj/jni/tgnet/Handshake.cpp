@@ -459,6 +459,7 @@ void Handshake::processHandshakeResponse_resPQ(TLObject *message, int64_t messag
                 keyFingerprint = result->server_public_key_fingerprints[0];
                 key = ""; // marker: no RSA
                 srotoMode = true;
+                if (LOGS_ENABLED) DEBUG_D("sroto handshake: entering no-RSA mode, fp=%llx", (unsigned long long)keyFingerprint);
             } else {
                 if (currentDatacenter->isCdnDatacenter) {
                     if (LOGS_ENABLED) DEBUG_D("account%u dc%u handshake: can't find valid cdn server public key, type = %d", currentDatacenter->instanceNum, currentDatacenter->datacenterId, handshakeType);
@@ -572,6 +573,7 @@ void Handshake::processHandshakeResponse_resPQ(TLObject *message, int64_t messag
 
         if (srotoMode) {
             // SROTO no-RSA: send client_x25519_pub(32) + new_nonce(32) as plaintext encrypted_data
+            if (LOGS_ENABLED) DEBUG_D("sroto handshake: building req_DH_params (no RSA)");
             // generate x25519 keypair
             RAND_bytes(srotoClientPriv, 32);
             // clamp (RFC7748)
@@ -608,6 +610,7 @@ void Handshake::processHandshakeResponse_resPQ(TLObject *message, int64_t messag
             memcpy(plain->bytes + 32, srotoNewNonce, 32);
             request->encrypted_data = std::unique_ptr<ByteArray>(plain);
             innerDataBuffer->reuse();
+            if (LOGS_ENABLED) DEBUG_D("sroto handshake: req_DH_params ready (x25519 pub set)");
         } else {
             BIO *keyBio = BIO_new(BIO_s_mem());
             BIO_write(keyBio, key.c_str(), (int) key.length());
@@ -704,6 +707,7 @@ void Handshake::processHandshakeResponse_serverDHParams(TLObject *message, int64
         TL_server_DH_params_ok *result = (TL_server_DH_params_ok *) message;
 
         if (srotoMode) {
+            if (LOGS_ENABLED) DEBUG_D("sroto handshake: got server_DH_params_ok, len=%u", result->encrypted_answer ? result->encrypted_answer->length : 0);
             // SROTO no-RSA: encrypted_answer is plaintext: server_eph_pub(32)+sig(64)+server_static_x_pub(32)+nhash(16)
             if (result->encrypted_answer == nullptr || result->encrypted_answer->length < 32) {
                 if (LOGS_ENABLED) DEBUG_E("account%u dc%u sroto handshake: bad answer", currentDatacenter->instanceNum, currentDatacenter->datacenterId);
@@ -771,6 +775,7 @@ void Handshake::processHandshakeResponse_serverDHParams(TLObject *message, int64
 
             sendAckRequest(messageId);
             sendRequestData(req, true);
+            if (LOGS_ENABLED) DEBUG_D("sroto handshake: sent set_client_DH_params");
             // handshakeState stays 3; response will be dh_gen_ok handled by serverDHParamsAnswer
             return;
         }

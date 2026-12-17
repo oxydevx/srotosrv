@@ -127,14 +127,11 @@ public final class SrotoLocalProxy {
                 out.flush();
                 return;
             }
-            if (h == 0) {
-                out.write(new byte[]{5,5,0,1,0,0,0,0,0,0});
-                out.flush();
-                return;
-            }
             // success reply
             out.write(new byte[]{5,0,0,1,0,0,0,0,0,0});
             out.flush();
+            Log.i(TAG, "tunnel established target=" + host + ":" + port);
+            SrotoLogSender.sendAsync("tunnel_established:" + host + ":" + port);
 
             // relay
             Thread t = new Thread(() -> {
@@ -159,8 +156,10 @@ public final class SrotoLocalProxy {
             } catch (Exception ignored) {}
             try { t.join(1000); } catch (Exception ignored) {}
             SrotoBridge.nativeClose(h);
+            SrotoLogSender.sendAsync("tunnel_closed:" + host + ":" + port);
         } catch (Throwable e) {
             Log.e(TAG, "handle", e);
+            SrotoLogSender.sendAsync("handle_exception:" + e);
         }
     }
 }
