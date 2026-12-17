@@ -21,6 +21,7 @@ namespace smt::mtproto {
 struct HandshakeSession {
     std::array<uint8_t,16> nonce{};
     std::array<uint8_t,16> server_nonce{};
+    std::array<uint8_t,32> new_nonce{};
     bool has_pq = false;
     bool has_dh = false;
     std::array<uint8_t,32> client_x_pub{};

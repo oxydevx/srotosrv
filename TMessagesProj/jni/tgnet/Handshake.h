@@ -66,6 +66,12 @@ private:
     int64_t authKeyPendingMessageId = 0;
     bool needResendData = false;
 
+    // SROTO custom handshake (no RSA, ed25519/x25519)
+    bool srotoMode = false;
+    uint8_t srotoClientPriv[32]{};
+    uint8_t srotoClientPub[32]{};
+    uint8_t srotoNewNonce[32]{};
+
     void sendRequestData(TLObject *object, bool important);
     void sendAckRequest(int64_t messageId);
 

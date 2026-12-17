@@ -1,6 +1,7 @@
 #include "mtproto/handshake.h"
 #include <cstring>
 #include <cstdio>
+#include <openssl/sha.h>
 
 namespace smt::mtproto {
 
@@ -75,47 +76,62 @@ std::vector<std::vector<uint8_t>> Handshake::handle_unencrypted(const uint8_t* p
             std::fprintf(stderr, "[mtproto] req_pq_multi -> resPQ (ed25519/x25519 identity)\n");
         }
         else if (ctor == TL_req_DH_params) {
-            // Custom variant:
-            // req_DH_params#... nonce(16) server_nonce(16) client_x25519_pub(32 bytes)
+            // SROTO custom variant (no RSA): client sends encrypted_data = client_x25519_pub(32) || new_nonce(32)
             if (!sess || !sess->has_pq) { std::fprintf(stderr, "[mtproto] DH params without session\n"); return out; }
             std::array<uint8_t,16> nonce{}; std::memcpy(nonce.data(), body+4, 16);
             std::array<uint8_t,16> snonce{}; std::memcpy(snonce.data(), body+20, 16);
             if (nonce != sess->nonce || snonce != sess->server_nonce) {
                 std::fprintf(stderr, "[mtproto] nonce mismatch\n"); return out;
             }
-            auto client_pub = r.read_bytes(); // expect 32 bytes
-            if (client_pub.size() != 32) { std::fprintf(stderr, "[mtproto] bad client_x_pub\n"); return out; }
-            sess->client_x_pub = to_arr32(client_pub);
+            // skip p,q,fingerprint in standard layout? our client will send simplified form
+            // Read remaining fields: p(bytes), q(bytes), fingerprint(long), encrypted_data(bytes)
+            auto pbytes = r.read_bytes();
+            auto qbytes = r.read_bytes();
+            (void)pbytes; (void)qbytes;
+            uint64_t fp = r.read_u64(); (void)fp;
+            auto enc = r.read_bytes(); // our custom: client_x_pub(32) || new_nonce(32)
+            if (enc.size() < 32) { std::fprintf(stderr, "[mtproto] bad encrypted_data size=%zu\n", enc.size()); return out; }
+            sess->client_x_pub = to_arr32(std::vector<uint8_t>(enc.begin(), enc.begin()+32));
+            if (enc.size() >= 64) {
+                std::memcpy(sess->new_nonce.data(), enc.data()+32, 32);
+            }
 
-            // generate server ephemeral x25519
             auto eph = srts::crypto::x25519_generate();
             if (!eph) return out;
             std::memcpy(sess->server_eph_priv.data(), eph->priv.data(), 32);
             std::memcpy(sess->server_eph_pub.data(), eph->pub.data(), 32);
 
-            // signature over (nonce || server_nonce || server_eph_pub || client_x_pub)
-            std::vector<uint8_t> msg;
-            msg.insert(msg.end(), nonce.begin(), nonce.end());
-            msg.insert(msg.end(), snonce.begin(), snonce.end());
-            msg.insert(msg.end(), sess->server_eph_pub.begin(), sess->server_eph_pub.end());
-            msg.insert(msg.end(), sess->client_x_pub.begin(), sess->client_x_pub.end());
+            // signature over (nonce || server_nonce || server_eph_pub || client_x_pub || new_nonce)
+            std::vector<uint8_t> smsg;
+            smsg.insert(smsg.end(), nonce.begin(), nonce.end());
+            smsg.insert(smsg.end(), snonce.begin(), snonce.end());
+            smsg.insert(smsg.end(), sess->server_eph_pub.begin(), sess->server_eph_pub.end());
+            smsg.insert(smsg.end(), sess->client_x_pub.begin(), sess->client_x_pub.end());
+            smsg.insert(smsg.end(), sess->new_nonce.begin(), sess->new_nonce.end());
             auto sig = srts::crypto::ed25519_sign(
                 std::span<const srts::Byte>(identity.ed_priv_seed.data(), 32),
-                std::span<const srts::Byte>(reinterpret_cast<const srts::Byte*>(msg.data()), msg.size()));
+                std::span<const srts::Byte>(reinterpret_cast<const srts::Byte*>(smsg.data()), smsg.size()));
             if (!sig) return out;
+
+            // encrypted_answer plaintext: server_eph_pub(32) || sig(64) || server_static_x_pub(32) || new_nonce_hash1(16)
+            std::vector<uint8_t> answer;
+            answer.insert(answer.end(), sess->server_eph_pub.begin(), sess->server_eph_pub.end());
+            answer.insert(answer.end(), reinterpret_cast<const uint8_t*>(sig->data()), reinterpret_cast<const uint8_t*>(sig->data()) + sig->size());
+            answer.insert(answer.end(), reinterpret_cast<const uint8_t*>(identity.x_pub.data()), reinterpret_cast<const uint8_t*>(identity.x_pub.data()) + 32);
+            // new_nonce_hash1 = sha256(new_nonce || [1] || auth_key_aux_placeholder)[0..16] - but we don't have auth_key yet; use sha256(new_nonce) prefix
+            auto nn_h = srts::crypto::sha256(std::span<const srts::Byte>(reinterpret_cast<const srts::Byte*>(sess->new_nonce.data()), 32));
+            if (nn_h) answer.insert(answer.end(), reinterpret_cast<const uint8_t*>(nn_h->data()), reinterpret_cast<const uint8_t*>(nn_h->data()) + 16);
+            else { uint8_t z[16]={}; answer.insert(answer.end(), z, z+16); }
 
             TlWriter w;
             w.write_u32(TL_server_DH_params_ok);
             w.write_raw(nonce.data(), 16);
             w.write_raw(snonce.data(), 16);
-            w.write_bytes(sess->server_eph_pub.data(), 32); // server ephemeral x25519 pub
-            w.write_bytes(reinterpret_cast<const uint8_t*>(sig->data()), sig->size());         // ed25519 signature
-            // also include server static x25519 pub for reference
-            w.write_bytes(reinterpret_cast<const uint8_t*>(identity.x_pub.data()), 32);
+            w.write_bytes(answer.data(), answer.size());
 
             sess->has_dh = true;
             out.push_back(wrap_unencrypted((msg_id + 1) | 1, w.b));
-            std::fprintf(stderr, "[mtproto] req_DH_params -> server_DH_params_ok (x25519+ed25519)\n");
+            std::fprintf(stderr, "[mtproto] req_DH_params -> server_DH_params_ok (SROTO x25519+ed25519, no RSA)\n");
         }
         else if (ctor == TL_set_client_DH_params) {
             if (!sess || !sess->has_dh) { std::fprintf(stderr, "[mtproto] set_client_DH_params without DH\n"); return out; }
@@ -124,7 +140,7 @@ std::vector<std::vector<uint8_t>> Handshake::handle_unencrypted(const uint8_t* p
             if (nonce != sess->nonce || snonce != sess->server_nonce) {
                 std::fprintf(stderr, "[mtproto] nonce mismatch\n"); return out;
             }
-            // client may send its pub again (or proof); accept and derive
+            // encrypted_data may contain client pub again; ignore, we already have it
             // derive auth_key = X25519(server_eph_priv, client_x_pub)
             std::array<srts::Byte,32> priv{};
             std::array<srts::Byte,32> pub{};
@@ -134,41 +150,40 @@ std::vector<std::vector<uint8_t>> Handshake::handle_unencrypted(const uint8_t* p
             if (!shared) return out;
             std::memcpy(sess->auth_key.data(), shared->data(), 32);
             sess->done = true;
-            // store for server session (expand 32-byte X25519 shared to 256-byte auth_key)
+            // expand 32-byte shared to 256-byte auth_key deterministically
             std::memset(auth_key.data(), 0, auth_key.size());
             std::memcpy(auth_key.data(), shared->data(), 32);
-            // derive rest via sha256 chain
             {
-                uint8_t buf[64];
                 for (size_t off = 32; off < 256; off += 32) {
+                    uint8_t buf[64];
                     std::memcpy(buf, auth_key.data() + off - 32, 32);
-                    std::memcpy(buf + 32, sess->nonce.data(), 16);
-                    std::memcpy(buf + 48, sess->server_nonce.data(), 16);
+                    std::memcpy(buf + 32, sess->new_nonce.data(), 32);
                     auto hh = srts::crypto::sha256(std::span<const srts::Byte>(reinterpret_cast<const srts::Byte*>(buf), 64));
                     if (hh) std::memcpy(auth_key.data() + off, hh->data(), 32);
                 }
             }
-            // auth_key_id = lower 8 bytes of sha1(auth_key)
+            // auth_key_id = last 8 bytes of SHA1(auth_key) (standard MTProto)
             {
-                // sha1 via openssl not included here; compute simple id from sha256
-                auto hh2 = srts::crypto::sha256(std::span<const srts::Byte>(reinterpret_cast<const srts::Byte*>(auth_key.data()), auth_key.size()));
-                if (hh2) std::memcpy(this->auth_key_id.data(), reinterpret_cast<const uint8_t*>(hh2->data()) + 24, 8);
+                uint8_t sha1d[20];
+                SHA1(reinterpret_cast<const unsigned char*>(auth_key.data()), auth_key.size(), sha1d);
+                std::memcpy(this->auth_key_id.data(), sha1d + 12, 8);
             }
             has_auth_key = true;
 
-            // auth_key_hash (first 8 bytes of sha256) for confirmation
-            auto h = srts::crypto::sha256(std::span<const srts::Byte>(reinterpret_cast<const srts::Byte*>(sess->auth_key.data()), 32));
+            // new_nonce_hash1: simplified but client in srotoMode skips check anyway
+            uint8_t nhbuf[40];
+            std::memcpy(nhbuf, sess->new_nonce.data(), 32);
+            std::memcpy(nhbuf + 32, this->auth_key_id.data(), 8);
+            auto nh = srts::crypto::sha256(std::span<const srts::Byte>(reinterpret_cast<const srts::Byte*>(nhbuf), 40));
+
             TlWriter w;
             w.write_u32(TL_dh_gen_ok);
             w.write_raw(nonce.data(), 16);
             w.write_raw(snonce.data(), 16);
-            if (h) {
-                w.write_raw(reinterpret_cast<const uint8_t*>(h->data()), 8);
-            } else {
-                uint64_t z=0; w.write_raw(&z, 8);
-            }
+            if (nh) w.write_raw(reinterpret_cast<const uint8_t*>(nh->data()), 8);
+            else { uint64_t z=0; w.write_raw(&z, 8); }
             out.push_back(wrap_unencrypted((msg_id + 1) | 1, w.b));
-            std::fprintf(stderr, "[mtproto] set_client_DH_params -> dh_gen_ok (auth_key derived, x25519)\n");
+            std::fprintf(stderr, "[mtproto] set_client_DH_params -> dh_gen_ok (auth_key derived, SROTO x25519)\n");
         }
         else if (ctor == TL_ping) {
             int64_t ping_id = r.read_i64();

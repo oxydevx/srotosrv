@@ -703,7 +703,8 @@ void session_thread(int client_fd,
     // Peek first byte to detect plain MTProto vs TLS/SRoto
     unsigned char first = 0;
     ssize_t pn = ::recv(client_fd, &first, 1, MSG_PEEK);
-    if (pn <= 0) return;
+    if (pn <= 0) { std::fprintf(stderr, "[smt] peek failed\n"); return; }
+    std::fprintf(stderr, "[smt] first byte=0x%02x\n", (unsigned)first);
     // TLS ClientHello starts with 0x16; plain MTProto (abridged=0xef, intermediate=0xee..) or other
     if (first != 0x16) {
         std::fprintf(stderr, "[smt] plain MTProto connection detected (first=0x%02x), serving API\n", (unsigned)first);

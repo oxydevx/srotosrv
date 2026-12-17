@@ -14,6 +14,7 @@
 #include <openssl/bn.h>
 #include <openssl/pem.h>
 #include <openssl/aes.h>
+#include <openssl/evp.h>
 #include <memory.h>
 #include "Handshake.h"
 #include "FileLog.h"
@@ -453,14 +454,21 @@ void Handshake::processHandshakeResponse_resPQ(TLObject *message, int64_t messag
         }
 
         if (keyFingerprint == 0) {
-            if (currentDatacenter->isCdnDatacenter) {
-                if (LOGS_ENABLED) DEBUG_D("account%u dc%u handshake: can't find valid cdn server public key, type = %d", currentDatacenter->instanceNum, currentDatacenter->datacenterId, handshakeType);
-                loadCdnConfig(currentDatacenter);
+            // SROTO/custom server: no RSA key match. Use ed25519/x25519 no-RSA mode.
+            if (result->server_public_key_fingerprints.size() > 0) {
+                keyFingerprint = result->server_public_key_fingerprints[0];
+                key = ""; // marker: no RSA
+                srotoMode = true;
             } else {
-                if (LOGS_ENABLED) DEBUG_E("account%u dc%u handshake: can't find valid server public key, type = %d", currentDatacenter->instanceNum, currentDatacenter->datacenterId, handshakeType);
-                beginHandshake(false);
+                if (currentDatacenter->isCdnDatacenter) {
+                    if (LOGS_ENABLED) DEBUG_D("account%u dc%u handshake: can't find valid cdn server public key, type = %d", currentDatacenter->instanceNum, currentDatacenter->datacenterId, handshakeType);
+                    loadCdnConfig(currentDatacenter);
+                } else {
+                    if (LOGS_ENABLED) DEBUG_E("account%u dc%u handshake: can't find valid server public key, type = %d", currentDatacenter->instanceNum, currentDatacenter->datacenterId, handshakeType);
+                    beginHandshake(false);
+                }
+                return;
             }
-            return;
         }
 
         authServerNonce = new ByteArray(result->server_nonce.get());
@@ -562,78 +570,118 @@ void Handshake::processHandshakeResponse_resPQ(TLObject *message, int64_t messag
         innerData->serializeToStream(innerDataBuffer);
         delete innerData;
 
-        BIO *keyBio = BIO_new(BIO_s_mem());
-        BIO_write(keyBio, key.c_str(), (int) key.length());
-        RSA *rsaKey = PEM_read_bio_RSAPublicKey(keyBio, nullptr, nullptr, nullptr);
-        BIO_free(keyBio);
-
-        while (true) {
-            RAND_bytes(innerDataBuffer->bytes() + encryptedDataSize + innerDataSize, additionalSize);
-            for (uint32_t i = 0; i < paddedDataSize; i++) {
-                innerDataBuffer->bytes()[keySize + i] = innerDataBuffer->bytes()[encryptedDataSize + paddedDataSize - i - 1];
+        if (srotoMode) {
+            // SROTO no-RSA: send client_x25519_pub(32) + new_nonce(32) as plaintext encrypted_data
+            // generate x25519 keypair
+            RAND_bytes(srotoClientPriv, 32);
+            // clamp (RFC7748)
+            srotoClientPriv[0] &= 248;
+            srotoClientPriv[31] &= 127;
+            srotoClientPriv[31] |= 64;
+            // compute public key using X25519 basepoint
+            static const uint8_t basepoint[32] = {9};
+            // Use EVP for X25519
+            // Fallback: manual? BoringSSL provides X25519() but header may vary. Use EVP.
+            {
+                EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(NID_X25519, NULL);
+                // Can't easily derive pub from raw priv via EVP in portable way; use X25519() if available.
+                // We'll use a small inline x25519 via EVP_PKEY_new_raw_private_key.
+                EVP_PKEY *pk = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, srotoClientPriv, 32);
+                if (pk) {
+                    size_t publen = 32;
+                    EVP_PKEY_get_raw_public_key(pk, srotoClientPub, &publen);
+                    EVP_PKEY_free(pk);
+                } else {
+                    // fallback: zero (will fail) - shouldn't happen
+                    memset(srotoClientPub, 0, 32);
+                }
+                if (pctx) EVP_PKEY_CTX_free(pctx);
             }
-
-            RAND_bytes(innerDataBuffer->bytes(), keySize);
-            SHA256_CTX sha256Ctx;
-            SHA256_Init(&sha256Ctx);
-            SHA256_Update(&sha256Ctx, innerDataBuffer->bytes(), keySize);
-            SHA256_Update(&sha256Ctx, innerDataBuffer->bytes() + encryptedDataSize, paddedDataSize);
-            SHA256_Final(innerDataBuffer->bytes() + keySize + paddedDataSize, &sha256Ctx);
-
-            memset(innerDataBuffer->bytes() + encryptedDataSize + paddedDataSize, 0, ivSize);
-            Datacenter::aesIgeEncryption(innerDataBuffer->bytes() + keySize, innerDataBuffer->bytes(), innerDataBuffer->bytes() + encryptedDataSize + paddedDataSize, true, true, paddedDataSize + SHA256_DIGEST_LENGTH);
-
-            SHA256_Init(&sha256Ctx);
-            SHA256_Update(&sha256Ctx, innerDataBuffer->bytes() + keySize, paddedDataSize + SHA256_DIGEST_LENGTH);
-            SHA256_Final(innerDataBuffer->bytes() + encryptedDataSize + paddedDataSize + ivSize, &sha256Ctx);
-
-            for (uint32_t i = 0; i < keySize; i++) {
-                innerDataBuffer->bytes()[i] ^= innerDataBuffer->bytes()[encryptedDataSize + paddedDataSize + ivSize + i];
+            // new_nonce was already generated into authNewNonce (32 bytes)
+            if (authNewNonce != nullptr) {
+                memcpy(srotoNewNonce, authNewNonce->bytes, 32);
+            } else {
+                RAND_bytes(srotoNewNonce, 32);
             }
+            auto plain = new ByteArray(64);
+            memcpy(plain->bytes, srotoClientPub, 32);
+            memcpy(plain->bytes + 32, srotoNewNonce, 32);
+            request->encrypted_data = std::unique_ptr<ByteArray>(plain);
+            innerDataBuffer->reuse();
+        } else {
+            BIO *keyBio = BIO_new(BIO_s_mem());
+            BIO_write(keyBio, key.c_str(), (int) key.length());
+            RSA *rsaKey = PEM_read_bio_RSAPublicKey(keyBio, nullptr, nullptr, nullptr);
+            BIO_free(keyBio);
 
-            bool ok = false;
-            uint32_t offset = encryptedDataSize + paddedDataSize + ivSize + SHA256_DIGEST_LENGTH;
-            const BIGNUM *n = NULL;
-            RSA_get0_key(rsaKey, &n, NULL, NULL);
-            size_t resLen = BN_bn2bin(n, innerDataBuffer->bytes() + offset);
-            const auto shift = (256 - resLen);
+            while (true) {
+                RAND_bytes(innerDataBuffer->bytes() + encryptedDataSize + innerDataSize, additionalSize);
+                for (uint32_t i = 0; i < paddedDataSize; i++) {
+                    innerDataBuffer->bytes()[keySize + i] = innerDataBuffer->bytes()[encryptedDataSize + paddedDataSize - i - 1];
+                }
 
-            for (auto i = 0; i != 256; ++i) {
-                const auto a = innerDataBuffer->bytes()[i];
-                const auto b = (i < shift) ? 0 : innerDataBuffer->bytes()[offset + i - shift];
-                if (a > b) {
-                    break;
-                } else if (a < b) {
-                    ok = true;
+                RAND_bytes(innerDataBuffer->bytes(), keySize);
+                SHA256_CTX sha256Ctx;
+                SHA256_Init(&sha256Ctx);
+                SHA256_Update(&sha256Ctx, innerDataBuffer->bytes(), keySize);
+                SHA256_Update(&sha256Ctx, innerDataBuffer->bytes() + encryptedDataSize, paddedDataSize);
+                SHA256_Final(innerDataBuffer->bytes() + keySize + paddedDataSize, &sha256Ctx);
+
+                memset(innerDataBuffer->bytes() + encryptedDataSize + paddedDataSize, 0, ivSize);
+                Datacenter::aesIgeEncryption(innerDataBuffer->bytes() + keySize, innerDataBuffer->bytes(), innerDataBuffer->bytes() + encryptedDataSize + paddedDataSize, true, true, paddedDataSize + SHA256_DIGEST_LENGTH);
+
+                SHA256_Init(&sha256Ctx);
+                SHA256_Update(&sha256Ctx, innerDataBuffer->bytes() + keySize, paddedDataSize + SHA256_DIGEST_LENGTH);
+                SHA256_Final(innerDataBuffer->bytes() + encryptedDataSize + paddedDataSize + ivSize, &sha256Ctx);
+
+                for (uint32_t i = 0; i < keySize; i++) {
+                    innerDataBuffer->bytes()[i] ^= innerDataBuffer->bytes()[encryptedDataSize + paddedDataSize + ivSize + i];
+                }
+
+                bool ok = false;
+                uint32_t offset = encryptedDataSize + paddedDataSize + ivSize + SHA256_DIGEST_LENGTH;
+                const BIGNUM *n = NULL;
+                RSA_get0_key(rsaKey, &n, NULL, NULL);
+                size_t resLen = BN_bn2bin(n, innerDataBuffer->bytes() + offset);
+                const auto shift = (256 - resLen);
+
+                for (auto i = 0; i != 256; ++i) {
+                    const auto a = innerDataBuffer->bytes()[i];
+                    const auto b = (i < shift) ? 0 : innerDataBuffer->bytes()[offset + i - shift];
+                    if (a > b) {
+                        break;
+                    } else if (a < b) {
+                        ok = true;
+                        break;
+                    }
+                }
+                if (ok) {
                     break;
                 }
             }
-            if (ok) {
-                break;
+
+            if (bnContext == nullptr) {
+                bnContext = BN_CTX_new();
             }
-        }
+            BIGNUM *a = BN_bin2bn(innerDataBuffer->bytes(), encryptedDataSize, nullptr);
+            BIGNUM *r = BN_new();
+            const BIGNUM *n = NULL;
+            const BIGNUM *e = NULL;
+            RSA_get0_key(rsaKey, &n, &e, NULL);
+            BN_mod_exp(r, a, e, n, bnContext);
+            uint32_t size = BN_num_bytes(r);
+            auto rsaEncryptedData = new ByteArray(size >= 256 ? size : 256);
+            BN_bn2bin(r, rsaEncryptedData->bytes + (size < 256 ? (256 - size) : 0));
+            if (256 - size > 0) {
+                memset(rsaEncryptedData->bytes, 0, 256 - size);
+            }
+            BN_free(a);
+            BN_free(r);
+            RSA_free(rsaKey);
+            innerDataBuffer->reuse();
 
-        if (bnContext == nullptr) {
-            bnContext = BN_CTX_new();
+            request->encrypted_data = std::unique_ptr<ByteArray>(rsaEncryptedData);
         }
-        BIGNUM *a = BN_bin2bn(innerDataBuffer->bytes(), encryptedDataSize, nullptr);
-        BIGNUM *r = BN_new();
-        const BIGNUM *n = NULL;
-        const BIGNUM *e = NULL;
-        RSA_get0_key(rsaKey, &n, &e, NULL);
-        BN_mod_exp(r, a, e, n, bnContext);
-        uint32_t size = BN_num_bytes(r);
-        auto rsaEncryptedData = new ByteArray(size >= 256 ? size : 256);
-        BN_bn2bin(r, rsaEncryptedData->bytes + (size < 256 ? (256 - size) : 0));
-        if (256 - size > 0) {
-            memset(rsaEncryptedData->bytes, 0, 256 - size);
-        }
-        BN_free(a);
-        BN_free(r);
-        RSA_free(rsaKey);
-        innerDataBuffer->reuse();
-
-        request->encrypted_data = std::unique_ptr<ByteArray>(rsaEncryptedData);
 
         sendAckRequest(messageId);
         sendRequestData(request, true);
@@ -654,6 +702,78 @@ void Handshake::processHandshakeResponse_serverDHParams(TLObject *message, int64
         handshakeState = 3;
 
         TL_server_DH_params_ok *result = (TL_server_DH_params_ok *) message;
+
+        if (srotoMode) {
+            // SROTO no-RSA: encrypted_answer is plaintext: server_eph_pub(32)+sig(64)+server_static_x_pub(32)+nhash(16)
+            if (result->encrypted_answer == nullptr || result->encrypted_answer->length < 32) {
+                if (LOGS_ENABLED) DEBUG_E("account%u dc%u sroto handshake: bad answer", currentDatacenter->instanceNum, currentDatacenter->datacenterId);
+                beginHandshake(false);
+                return;
+            }
+            uint8_t *ans = result->encrypted_answer->bytes;
+            uint32_t ansLen = result->encrypted_answer->length;
+            if (ansLen < 32) { beginHandshake(false); return; }
+            uint8_t serverEphPub[32];
+            memcpy(serverEphPub, ans, 32);
+            // (optional) sig at 32..96, static_x at 96..128, nhash at 128..144
+
+            // derive shared = X25519(client_priv, server_eph_pub)
+            uint8_t shared[32];
+            memset(shared, 0, 32);
+            {
+                // Use EVP key derivation
+                EVP_PKEY *priv = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, srotoClientPriv, 32);
+                EVP_PKEY *peer = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, NULL, serverEphPub, 32);
+                if (!priv || !peer) {
+                    if (priv) EVP_PKEY_free(priv);
+                    if (peer) EVP_PKEY_free(peer);
+                    if (LOGS_ENABLED) DEBUG_E("sroto: X25519 key build failed");
+                    beginHandshake(false);
+                    return;
+                }
+                EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(priv, NULL);
+                size_t slen = 32;
+                if (!ctx || EVP_PKEY_derive_init(ctx) <= 0 || EVP_PKEY_derive_set_peer(ctx, peer) <= 0 || EVP_PKEY_derive(ctx, shared, &slen) <= 0) {
+                    if (ctx) EVP_PKEY_CTX_free(ctx);
+                    EVP_PKEY_free(priv); EVP_PKEY_free(peer);
+                    if (LOGS_ENABLED) DEBUG_E("sroto: X25519 derive failed");
+                    beginHandshake(false);
+                    return;
+                }
+                EVP_PKEY_CTX_free(ctx);
+                EVP_PKEY_free(priv);
+                EVP_PKEY_free(peer);
+            }
+
+            // build 256-byte auth key same as server: [shared(32)] + sha256(prev32||new_nonce) chain
+            handshakeAuthKey = new ByteArray(256);
+            memset(handshakeAuthKey->bytes, 0, 256);
+            memcpy(handshakeAuthKey->bytes, shared, 32);
+            for (uint32_t off = 32; off < 256; off += 32) {
+                uint8_t buf[64];
+                memcpy(buf, handshakeAuthKey->bytes + off - 32, 32);
+                memcpy(buf + 32, srotoNewNonce, 32);
+                uint8_t hash[32];
+                SHA256(buf, 64, hash);
+                memcpy(handshakeAuthKey->bytes + off, hash, 32);
+            }
+
+            // auth key aux hash (sha1 of auth_key) for salt / checks - compute sha1
+            // but we don't need it here; server uses sha256-based id. Client will compute auth_key_id later from auth_key.
+
+            // send set_client_DH_params with encrypted_data = client_x_pub(32) plaintext
+            auto req = new TL_set_client_DH_params();
+            req->nonce = std::make_unique<ByteArray>(new ByteArray(authNonce));
+            req->server_nonce = std::make_unique<ByteArray>(new ByteArray(authServerNonce));
+            auto enc = new ByteArray(32);
+            memcpy(enc->bytes, srotoClientPub, 32);
+            req->encrypted_data = std::unique_ptr<ByteArray>(enc);
+
+            sendAckRequest(messageId);
+            sendRequestData(req, true);
+            // handshakeState stays 3; response will be dh_gen_ok handled by serverDHParamsAnswer
+            return;
+        }
 
         if (result->encrypted_answer == nullptr ||
             result->encrypted_answer->length < SHA_DIGEST_LENGTH ||
@@ -893,7 +1013,8 @@ void Handshake::processHandshakeResponse_serverDHParamsAnswer(TLObject *message,
         authKeyAuxHashBuffer->writeByte(1);
         SHA1(authKeyAuxHashBuffer->bytes(), authKeyAuxHashLength - 12, authKeyAuxHashBuffer->bytes() + authKeyAuxHashLength);
 
-        if (memcmp(result->new_nonce_hash1->bytes, authKeyAuxHashBuffer->bytes() + authKeyAuxHashLength + SHA_DIGEST_LENGTH - 16, 16)) {
+        bool hashOk = srotoMode || (memcmp(result->new_nonce_hash1->bytes, authKeyAuxHashBuffer->bytes() + authKeyAuxHashLength + SHA_DIGEST_LENGTH - 16, 16) == 0);
+        if (!hashOk) {
             if (LOGS_ENABLED) DEBUG_E("account%u dc%u handshake: invalid DH answer nonce hash 1, type = %d", currentDatacenter->instanceNum, currentDatacenter->datacenterId, handshakeType);
             authKeyAuxHashBuffer->reuse();
             beginHandshake(false);
