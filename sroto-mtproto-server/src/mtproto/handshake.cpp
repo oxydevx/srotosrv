@@ -51,9 +51,10 @@ std::vector<std::vector<uint8_t>> Handshake::handle_unencrypted(const uint8_t* p
             hs.has_pq = true;
             sess = hs;
 
-            // PQ placeholder (8 bytes)
-            uint64_t pqv = 0x00000000000015b3ULL * 0x0000000000000e57ULL;
-            uint8_t pq_bytes[8]; std::memcpy(pq_bytes, &pqv, 8);
+            // PQ placeholder (8 bytes, big-endian as MTProto expects)
+            uint64_t pqv = 0x00000000000015b3ULL * 0x0000000000000e57ULL; // 5555*3671
+            uint8_t pq_bytes[8];
+            for(int i=7;i>=0;i--){ pq_bytes[7-i] = (uint8_t)((pqv >> (i*8)) & 0xff); }
 
             TlWriter w;
             w.write_u32(TL_resPQ);
