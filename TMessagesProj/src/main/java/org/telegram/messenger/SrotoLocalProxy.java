@@ -115,6 +115,14 @@ public final class SrotoLocalProxy {
                 h = SrotoBridge.nativeConnect(srotoHost, srotoPort, pinnedEdPubHex, host, port);
             } catch (Throwable t) {
                 Log.e(TAG, "nativeConnect unavailable/failed", t);
+                SrotoLogSender.sendAsync("nativeConnect_exception:" + t);
+                out.write(new byte[]{5,5,0,1,0,0,0,0,0,0});
+                out.flush();
+                return;
+            }
+            if (h == 0) {
+                Log.e(TAG, "nativeConnect returned 0 for " + host + ":" + port);
+                SrotoLogSender.sendAsync("nativeConnect_returned_0:" + host + ":" + port);
                 out.write(new byte[]{5,5,0,1,0,0,0,0,0,0});
                 out.flush();
                 return;
