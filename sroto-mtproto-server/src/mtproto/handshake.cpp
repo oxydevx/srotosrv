@@ -76,13 +76,15 @@ std::vector<std::vector<uint8_t>> Handshake::handle_unencrypted(const uint8_t* p
         else if (ctor == TL_req_DH_params) {
             // SROTO custom variant (no RSA): client sends encrypted_data = client_x25519_pub(32) || new_nonce(32)
             if (!sess || !sess->has_pq) { std::fprintf(stderr, "[mtproto] DH params without session\n"); return out; }
-            std::array<uint8_t,16> nonce{}; std::memcpy(nonce.data(), body+4, 16);
-            std::array<uint8_t,16> snonce{}; std::memcpy(snonce.data(), body+20, 16);
+            // r is positioned after ctor (4 bytes)
+            std::array<uint8_t,16> nonce{};
+            r.need(16); std::memcpy(nonce.data(), r.p, 16); r.p += 16;
+            std::array<uint8_t,16> snonce{};
+            r.need(16); std::memcpy(snonce.data(), r.p, 16); r.p += 16;
             if (nonce != sess->nonce || snonce != sess->server_nonce) {
                 std::fprintf(stderr, "[mtproto] nonce mismatch\n"); return out;
             }
-            // skip p,q,fingerprint in standard layout? our client will send simplified form
-            // Read remaining fields: p(bytes), q(bytes), fingerprint(long), encrypted_data(bytes)
+            // Standard TL layout: p(bytes), q(bytes), fingerprint(long), encrypted_data(bytes)
             auto pbytes = r.read_bytes();
             auto qbytes = r.read_bytes();
             (void)pbytes; (void)qbytes;
