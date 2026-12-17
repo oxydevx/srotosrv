@@ -48,6 +48,19 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
+      - name: Cache native build (.cxx)
+        uses: actions/cache@v4
+        with:
+          path: |
+            TMessagesProj/.cxx
+            TMessagesProj_App/.cxx
+            TMessagesProj_AppHuawei/.cxx
+            TMessagesProj_AppHockeyApp/.cxx
+            TMessagesProj_AppStandalone/.cxx
+          key: ${{ runner.os }}-ndk-cxx-${{ hashFiles('TMessagesProj/jni/**', 'TMessagesProj/build.gradle', 'build.gradle', 'gradle.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-ndk-cxx-
+
       - name: Prepare local.properties
         env:
           APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
@@ -87,12 +100,13 @@ jobs:
         run: |
           chmod +x ./gradlew || true
           set -e
+          GRADLE_ARGS="--stacktrace --build-cache --parallel"
           if ./gradlew :TMessagesProj_App:tasks --all | grep -q "assembleAfatDebug"; then
-            ./gradlew :TMessagesProj_App:assembleAfatDebug --stacktrace
+            ./gradlew :TMessagesProj_App:assembleAfatDebug $GRADLE_ARGS
           elif ./gradlew :TMessagesProj_App:tasks --all | grep -q "assembleDebug"; then
-            ./gradlew :TMessagesProj_App:assembleDebug --stacktrace
+            ./gradlew :TMessagesProj_App:assembleDebug $GRADLE_ARGS
           else
-            ./gradlew assembleDebug --stacktrace
+            ./gradlew assembleDebug $GRADLE_ARGS
           fi
 
       - name: Upload APKs
